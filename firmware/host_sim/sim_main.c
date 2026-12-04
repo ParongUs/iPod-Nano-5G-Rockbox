@@ -19,6 +19,8 @@ void hal_irq_disable(void) {}
 void hal_lcd_present(void) {}
 void hal_lcd_blit_rect(int x0, int y0, int x1, int y1) { (void)x0;(void)y0;(void)x1;(void)y1; }
 void hal_lcd_present_slide(const uint16_t *o, const uint16_t *n, int sx, int d, int th) { (void)o;(void)n;(void)sx;(void)d;(void)th; }
+void hal_lcd_present_land_slide(const uint16_t *o, const uint16_t *n, int slx, int d) { (void)o;(void)n;(void)slx;(void)d; }
+void hal_lcd_present_rotate(const uint16_t *fb, int sp) { (void)fb;(void)sp; }
 void hal_i2c_pmu_init(void) {}
 void hal_backlight_set(int p) { (void)p; }
 void hal_rtc_read(RtcTime *t) { t->year = 2026; t->month = 12; t->day = 3; t->hour = 10; t->min = 10; t->sec = 25; t->valid = 1; }

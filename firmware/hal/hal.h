@@ -117,6 +117,9 @@ void hal_lcd_present(void);
 void hal_lcd_blit_rect(int x0, int y0, int x1, int y1);
 void hal_lcd_present_slide(const uint16_t *old_fb, const uint16_t *new_fb,
                            int shift_x, int dir, int topbar_h);
+void hal_lcd_present_land_slide(const uint16_t *old_fb, const uint16_t *new_fb,
+                                int shift_lx, int dir);
+void hal_lcd_present_rotate(const uint16_t *fb, int scale_pct);
 
 /* ---- PMU / Backlight / Battery / RTC / Hold ---- */
 void hal_i2c_pmu_init(void);

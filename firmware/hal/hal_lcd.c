@@ -143,3 +143,103 @@ void hal_lcd_present_slide(const uint16_t *old_fb, const uint16_t *new_fb,
     }
     lcd_set_mode(LCD_MODE_CMD);
 }
+
+void hal_lcd_present_land_slide(const uint16_t *old_fb, const uint16_t *new_fb,
+                                int shift_lx, int dir)
+{
+    if (shift_lx <= 0 || shift_lx >= LCD_H || !old_fb || !new_fb) {
+        hal_lcd_present();
+        return;
+    }
+
+    lcd_set_mode(LCD_MODE_CMD);
+    lcd_cmd(0x2A);
+    lcd_data8(0); lcd_data8(0);
+    lcd_data8((uint8_t)((LCD_W - 1) >> 8)); lcd_data8((uint8_t)(LCD_W - 1));
+    lcd_cmd(0x2B);
+    lcd_data8(0); lcd_data8(0);
+    lcd_data8((uint8_t)((LCD_H - 1) >> 8)); lcd_data8((uint8_t)(LCD_H - 1));
+    lcd_cmd(0x2C);
+    lcd_set_mode(LCD_MODE_FRAME);
+
+    /* Landscape X (lx = 0..375) maps directly onto portrait rows (y = 0..375)! */
+    int rem = LCD_H - shift_lx;
+    for (int y = 0; y < LCD_H; y++) {
+        if (dir > 0) {
+            /* Next song: old glides left, new glides in from right */
+            if (y < rem)
+                lcd_stream_span(old_fb + (y + shift_lx) * LCD_W, LCD_W);
+            else if (y == rem) {
+                for (int x = 0; x < LCD_W; x++) { while (LCDSTATUS & 0x10u) ; LCDWDATA = 0x18E3u; }
+            } else
+                lcd_stream_span(new_fb + (y - rem) * LCD_W, LCD_W);
+        } else {
+            /* Prev song: new glides in from left, old glides right */
+            if (y < shift_lx - 1)
+                lcd_stream_span(new_fb + (y + rem) * LCD_W, LCD_W);
+            else if (y == shift_lx - 1) {
+                for (int x = 0; x < LCD_W; x++) { while (LCDSTATUS & 0x10u) ; LCDWDATA = 0x18E3u; }
+            } else
+                lcd_stream_span(old_fb + (y - shift_lx) * LCD_W, LCD_W);
+        }
+    }
+    lcd_set_mode(LCD_MODE_CMD);
+}
+
+void hal_lcd_present_rotate(const uint16_t *fb, int scale_pct)
+{
+    if (!fb || scale_pct >= 100) {
+        hal_lcd_present();
+        return;
+    }
+    if (scale_pct < 6) scale_pct = 6;
+
+    lcd_set_mode(LCD_MODE_CMD);
+    lcd_cmd(0x2A);
+    lcd_data8(0); lcd_data8(0);
+    lcd_data8((uint8_t)((LCD_W - 1) >> 8)); lcd_data8((uint8_t)(LCD_W - 1));
+    lcd_cmd(0x2B);
+    lcd_data8(0); lcd_data8(0);
+    lcd_data8((uint8_t)((LCD_H - 1) >> 8)); lcd_data8((uint8_t)(LCD_H - 1));
+    lcd_cmd(0x2C);
+    lcd_set_mode(LCD_MODE_FRAME);
+
+    /* 2009 Apple 3D card-flip perspective rotation squeeze/unfold! */
+    int bw = (LCD_W * scale_pct) / 100;
+    if (bw < 4) bw = 4;
+    int bh = LCD_H - ((100 - scale_pct) * 48) / 100;
+    if (bh < 60) bh = 60;
+    int x0 = (LCD_W - bw) / 2;
+    int x1 = x0 + bw;
+    int y0 = (LCD_H - bh) / 2;
+    int y1 = y0 + bh;
+    const uint16_t bg = 0x0841u; /* dark studio slate */
+    const uint16_t bd = 0x4A69u; /* brushed metallic card edge */
+
+    for (int y = 0; y < LCD_H; y++) {
+        if (y < y0 || y >= y1) {
+            for (int x = 0; x < LCD_W; x++) { while (LCDSTATUS & 0x10u) ; LCDWDATA = bg; }
+            continue;
+        }
+        int sy = ((y - y0) * LCD_H) / bh;
+        if (sy >= LCD_H) sy = LCD_H - 1;
+        const uint16_t *srow = fb + sy * LCD_W;
+        int is_edge_y = (y == y0 || y == y1 - 1);
+
+        for (int x = 0; x < x0; x++) { while (LCDSTATUS & 0x10u) ; LCDWDATA = bg; }
+        for (int x = x0; x < x1; x++) {
+            uint16_t c;
+            if (is_edge_y || x == x0 || x == x1 - 1) {
+                c = bd;
+            } else {
+                int sx = ((x - x0) * LCD_W) / bw;
+                if (sx >= LCD_W) sx = LCD_W - 1;
+                c = srow[sx];
+            }
+            while (LCDSTATUS & 0x10u) ;
+            LCDWDATA = c;
+        }
+        for (int x = x1; x < LCD_W; x++) { while (LCDSTATUS & 0x10u) ; LCDWDATA = bg; }
+    }
+    lcd_set_mode(LCD_MODE_CMD);
+}

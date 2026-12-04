@@ -47,6 +47,7 @@ extern uint32_t hal_storage_num_sectors(void);
 #define DIEPINT(n)         OTG_REG(0x908u + 0x20u * (uint32_t)(n))
 #define DIEPTSIZ(n)        OTG_REG(0x910u + 0x20u * (uint32_t)(n))
 #define DIEPDMA(n)         OTG_REG(0x914u + 0x20u * (uint32_t)(n))
+#define DTXFSTS(n)         OTG_REG(0x918u + 0x20u * (uint32_t)(n))
 
 /* OUT Endpoint n registers (0xB00 + 0x20*n) */
 #define DOEPCTL(n)         OTG_REG(0xB00u + 0x20u * (uint32_t)(n))
@@ -84,14 +85,17 @@ extern uint32_t hal_storage_num_sectors(void);
 #define MSC_SECTOR_SZ      4096u
 #define MSC_MAX_CHUNK_SECS 8u    /* 8 * 4096 = 32 KiB aligned DMA bounce buffer */
 
-/* ---- USB 2.0 Mass Storage Descriptors ---- */
+/* ---- USB 2.0 Mass Storage Descriptors ----
+ * IMPORTANT: Uses open-source standard UMS VID/PID (0x1209:0x5050) instead of
+ * Apple's 0x05AC:0x1265 so Windows' AppleIPod/iPodService NEVER hijacks or
+ * auto-ejects the drive after 4 seconds — binds directly to native USBSTOR! */
 static const uint8_t DESC_DEVICE[18] = {
     18, 0x01,             /* bLength, DEVICE */
     0x00, 0x02,           /* bcdUSB = 2.00 */
     0x00, 0x00, 0x00,     /* Class/Sub/Proto defined at interface level */
     64,                   /* bMaxPacketSize0 */
-    0xAC, 0x05,           /* idVendor = 0x05AC (Apple Inc.) */
-    0x65, 0x12,           /* idProduct = 0x1265 (iPod Nano 5G) */
+    0x09, 0x12,           /* idVendor = 0x1209 (pid.codes open-source UMS) */
+    0x50, 0x50,           /* idProduct = 0x5050 (Dark Classic Nano 5G UMS) */
     0x00, 0x02,           /* bcdDevice = 2.00 */
     1, 2, 3,              /* iManufacturer, iProduct, iSerialNumber */
     1                     /* bNumConfigurations */
@@ -124,15 +128,15 @@ static uint8_t g_desc_config[32] = {
 };
 
 static const uint8_t DESC_STR_LANG[4] = { 4, 0x03, 0x09, 0x04 };
-static const uint8_t DESC_STR_MFG[22] = {
-    22, 0x03, 'A',0,'p',0,'p',0,'l',0,'e',0,' ',0,'I',0,'n',0,'c',0,'.',0
+static const uint8_t DESC_STR_MFG[26] = {
+    26, 0x03, 'D',0,'a',0,'r',0,'k',0,' ',0,'C',0,'l',0,'a',0,'s',0,'s',0,'i',0,'c',0
 };
-static const uint8_t DESC_STR_PROD[26] = {
-    26, 0x03, 'i',0,'P',0,'o',0,'d',0,' ',0,'N',0,'a',0,'n',0,'o',0,' ',0,'5',0,'G',0
+static const uint8_t DESC_STR_PROD[34] = {
+    34, 0x03, 'i',0,'P',0,'o',0,'d',0,' ',0,'N',0,'a',0,'n',0,'o',0,' ',0,'5',0,'G',0,' ',0,'U',0,'S',0,'B',0
 };
 /* BOT spec requires serial string >= 12 uppercase hex characters */
 static const uint8_t DESC_STR_SER[30] = {
-    30, 0x03, '4',0,'E',0,'3',0,'5',0,'4',0,'7',0,'3',0,'2',0,'3',0,'0',0,'3',0,'2',0,'3',0,'6',0
+    30, 0x03, '5',0,'G',0,'4',0,'4',0,'4',0,'1',0,'5',0,'2',0,'4',0,'B',0,'4',0,'3',0,'4',0,'C',0
 };
 
 /* ---- 32-byte cache-aligned DMA buffers ---- */
@@ -286,6 +290,9 @@ static void otg_configure_bulk_eps(void)
 static void otg_bulk_arm_in(const void *buf, uint32_t len)
 {
     g_ep1_tx_done = 0;
+    /* Conditional TX-FIFO flush (emCORE M0.1): only clear if residual words remain */
+    if ((DTXFSTS(MSC_EP_IN) & 0xFFFFu) < 0x100u)
+        otg_flush_txfifo(MSC_EP_IN);
     uint32_t mps = (uint32_t)g_usb_mps;
     uint32_t pkts = len ? ((len + mps - 1u) / mps) : 1u;
     if (len > 0) hal_dcache_clean(buf, len);
@@ -753,7 +760,7 @@ static void msc_process_cbw(void)
     case 0x12u: { /* INQUIRY */
         static const uint8_t INQ[36] = {
             0x00, 0x80, 0x02, 0x02, 31, 0, 0, 0,
-            'A','p','p','l','e',' ',' ',' ',
+            'D','a','r','k','C','l','s','c',
             'i','P','o','d',' ','N','a','n','o',' ','5','G',' ',' ',' ',' ',
             '2','.','0',' '
         };

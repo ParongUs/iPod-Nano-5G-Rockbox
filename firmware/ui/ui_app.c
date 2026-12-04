@@ -161,8 +161,11 @@ static DiskWallpaper g_gba_roms[MAX_GBA_ROMS];
 static int           g_gba_rom_count = 0;
 static int           g_gba_sel = 0, g_gba_scr = 0;
 
-/* 2009 Apple Menu Slide Transition state (0=none, +1=push left, -1=pop right) */
-static int           g_trans_dir = 0;
+/* 2009 Apple Menu Slide, 3D Rotation & Landscape Song Transition state */
+static int           g_trans_dir = 0;      /* Portrait menu horizontal slide (+1/-1) */
+static int           g_rot_anim = 0;       /* Portrait <-> Landscape 3D card-flip rotation (1) */
+static int           g_land_slide_dir = 0; /* Widescreen Now Playing track slide (+1/-1) */
+static int           g_cf_anim_dir = 0;    /* 3D Cover Flow smooth perspective glide (+1/-1) */
 
 /* 2009 Classic Dark LLaMA-32M AI State */
 #define AI_MENU_ITEMS 8
@@ -795,9 +798,10 @@ static void render_now_playing(void)
 }
 
 /* ============================================================================
- *  SCREEN 5: ICONIC 2009 APPLE 3D COVER FLOW (LANDSCAPE 376x240!)
+ *  SCREEN 5: ICONIC 2009 APPLE 3D COVER FLOW (LANDSCAPE 376x240 + 3D GLIDE!)
+ *   frac in -256..+256 smoothly interpolates every cover across 3D slots!
  * ============================================================================ */
-static void render_cover_flow(void)
+static void render_cover_flow_at(int frac)
 {
     const ClassicTheme *th = gfx_get_theme();
     /* Glossy 2009 black Cover Flow stage with horizon line */
@@ -821,25 +825,41 @@ static void render_cover_flow(void)
     int n = g_track_count > 0 ? g_track_count : 5;
     int idx = g_cf_idx % n;
 
-    /* Draw side perspective covers back-to-front (-2, +2, -1, +1, 0) with REAL album covers! */
-    if (n > 2) {
-        int i_m2 = (idx + n - 2) % n, i_p2 = (idx + 2) % n;
-        const uint16_t *a_m2 = g_track_count > 0 ? album_art_get_cf(i_m2, g_tracks[i_m2].path) : NULL;
-        const uint16_t *a_p2 = g_track_count > 0 ? album_art_get_cf(i_p2, g_tracks[i_p2].path) : NULL;
-        gfx_land_cover_quad_img(44,  104, 46, 98,  72, a_m2, ART_CF_SZ, (uint32_t)i_m2, 1);
-        gfx_land_cover_quad_img(332, 104, 46, 72,  98, a_p2, ART_CF_SZ, (uint32_t)i_p2, 1);
-    }
-    if (n > 1) {
-        int i_m1 = (idx + n - 1) % n, i_p1 = (idx + 1) % n;
-        const uint16_t *a_m1 = g_track_count > 0 ? album_art_get_cf(i_m1, g_tracks[i_m1].path) : NULL;
-        const uint16_t *a_p1 = g_track_count > 0 ? album_art_get_cf(i_p1, g_tracks[i_p1].path) : NULL;
-        gfx_land_cover_quad_img(94,  104, 54, 114, 84, a_m1, ART_CF_SZ, (uint32_t)i_m1, 1);
-        gfx_land_cover_quad_img(282, 104, 54, 84, 114, a_p1, ART_CF_SZ, (uint32_t)i_p1, 1);
-    }
-    /* Hero center album sleeve popped forward with crisp 128x128 art + mirror reflection! */
-    {
-        const uint16_t *a_c = g_track_count > 0 ? album_art_get_hero(idx, g_tracks[idx].path) : NULL;
-        gfx_land_cover_quad_img(188, 102, 124, 124, 124, a_c, ART_HERO_SZ, (uint32_t)idx, 1);
+    /* 7 3D Cover Flow slots: d = -3, -2, -1, 0 (hero), +1, +2, +3 */
+    static const int CF_CX[7] = { -12,  44,  94, 188, 282, 332, 388 };
+    static const int CF_CY[7] = { 104, 104, 104, 102, 104, 104, 104 };
+    static const int CF_W[7]  = {  42,  46,  54, 124,  54,  46,  42 };
+    static const int CF_HL[7] = {  86,  98, 114, 124,  84,  72,  62 };
+    static const int CF_HR[7] = {  62,  72,  84, 124, 114,  98,  86 };
+
+    /* Draw back-to-front so whichever cover is closer to center (188) always sits on top! */
+    static const int ORDER_R[5] = { -2, +2, -1, +1, 0 }; /* moving right -> 0 rises over -1 */
+    static const int ORDER_L[5] = { +2, -2, +1, -1, 0 }; /* moving left  -> 0 rises over +1 */
+    const int *order = (frac < 0) ? ORDER_L : ORDER_R;
+
+    for (int oi = 0; oi < 5; oi++) {
+        int d = order[oi];
+        if ((d == -2 || d == +2) && n <= 2) continue;
+        if ((d == -1 || d == +1) && n <= 1) continue;
+
+        int slot0 = d + 3; /* 1..5 */
+        int slot1 = (frac >= 0) ? (slot0 + 1) : (slot0 - 1);
+        int t = (frac >= 0) ? frac : -frac; /* 0..256 */
+        int cx = CF_CX[slot0] + ((CF_CX[slot1] - CF_CX[slot0]) * t) / 256;
+        int cy = CF_CY[slot0] + ((CF_CY[slot1] - CF_CY[slot0]) * t) / 256;
+        int w  = CF_W[slot0]  + ((CF_W[slot1]  - CF_W[slot0])  * t) / 256;
+        int hl = CF_HL[slot0] + ((CF_HL[slot1] - CF_HL[slot0]) * t) / 256;
+        int hr = CF_HR[slot0] + ((CF_HR[slot1] - CF_HR[slot0]) * t) / 256;
+
+        int ti = (idx + d + n * 4) % n;
+        int use_hero = (d == 0 && t < 160);
+        const uint16_t *art = NULL;
+        int art_sz = ART_CF_SZ;
+        if (g_track_count > 0) {
+            if (use_hero) { art = album_art_get_hero(ti, g_tracks[ti].path); art_sz = ART_HERO_SZ; }
+            else          { art = album_art_get_cf(ti, g_tracks[ti].path);   art_sz = ART_CF_SZ; }
+        }
+        gfx_land_cover_quad_img(cx, cy, w, hl, hr, art, art_sz, (uint32_t)ti, 1);
     }
 
     /* Song title & artist centered cleanly below stage */
@@ -850,6 +870,11 @@ static void render_cover_flow(void)
     } else {
         gfx_land_text_centered(&font_ui_md_bold, 188, 194, 340, L("Parça yok", "No Music"), 0xFFFF);
     }
+}
+
+static void render_cover_flow(void)
+{
+    render_cover_flow_at(0);
 }
 
 /* ============================================================================
@@ -1653,6 +1678,23 @@ static void render_usb_disk(void)
  * ============================================================================ */
 void ui_render(void)
 {
+    /* 1. 3D Cover Flow smooth perspective glide when browsing songs sideways! */
+    if (g_scr == CSCR_COVER_FLOW && g_cf_anim_dir != 0) {
+        int dir = g_cf_anim_dir;
+        g_cf_anim_dir = 0;
+#ifndef HOST_SIM
+        static const int CF_FRACS[4] = { 212, 150, 92, 38 };
+        for (int f = 0; f < 4; f++) {
+            hal_audio_service();
+            render_cover_flow_at(dir * CF_FRACS[f]);
+            hal_audio_service();
+            hal_lcd_present();
+        }
+#else
+        (void)dir;
+#endif
+    }
+
     switch (g_scr) {
     case CSCR_MAIN:        render_main(); break;
     case CSCR_MUSIC_MENU:  render_music_menu(); break;
@@ -1685,8 +1727,38 @@ void ui_render(void)
     case CSCR_USB_DISK:    render_usb_disk(); break;
     }
 
-    /* Authentic 2009 Apple quadratic ease-out horizontal slide transition! */
-    if (g_trans_dir != 0) {
+    /* 2. Authentic 2009 3D Screen Rotation Card-Flip Animation (Portrait <-> Landscape!) */
+    if (g_rot_anim != 0) {
+        g_rot_anim = 0;
+        g_trans_dir = 0;
+        g_land_slide_dir = 0;
+#ifndef HOST_SIM
+        static const int ROT_OUT[3] = { 76, 44, 14 };
+        static const int ROT_IN[4]  = { 22, 56, 84, 96 };
+        for (int f = 0; f < 3; f++) {
+            hal_audio_service();
+            hal_lcd_present_rotate(g_photo_disk_buf, ROT_OUT[f]);
+        }
+        for (int f = 0; f < 4; f++) {
+            hal_audio_service();
+            hal_lcd_present_rotate(&g_fb[0][0], ROT_IN[f]);
+        }
+#endif
+    } else if (g_land_slide_dir != 0) {
+        /* 3. Widescreen Landscape Track Switch Horizontal Slide Animation! */
+        int dir = g_land_slide_dir;
+        g_land_slide_dir = 0;
+#ifndef HOST_SIM
+        static const int LAND_X[6] = { 78, 158, 232, 294, 338, 364 };
+        for (int f = 0; f < 6; f++) {
+            hal_audio_service();
+            hal_lcd_present_land_slide(g_photo_disk_buf, &g_fb[0][0], LAND_X[f], dir);
+        }
+#else
+        (void)dir;
+#endif
+    } else if (g_trans_dir != 0) {
+        /* 4. Authentic 2009 Apple quadratic ease-out horizontal menu slide transition! */
         int dir = g_trans_dir;
         g_trans_dir = 0;
 #ifndef HOST_SIM
@@ -1789,9 +1861,12 @@ static void poll_orientation(uint32_t now_ms)
     }
 
     if (want_land != g_landscape) {
+        /* Snapshot outgoing orientation frame for silky 3D screen-rotation card flip! */
+        memcpy(g_photo_disk_buf, g_fb, sizeof(g_fb));
+        g_photo_disk_loaded = -1;
         g_landscape = want_land;
         /* Auto-enter / auto-exit iconic 2009 Cover Flow when tilting on Main/Music/Tracks!
-         * (Now Playing renders its own Widescreen 376x240 landscape view directly!) */
+         * (Now Playing, GBA, GB, and Arcade games render their own Widescreen 376x240 views directly!) */
         if (g_landscape && (g_scr == CSCR_MAIN || g_scr == CSCR_MUSIC_MENU || g_scr == CSCR_TRACKS)) {
             g_cf_return_scr = g_scr;
             if (g_cur_track >= 0) g_cf_idx = g_cur_track;
@@ -1799,6 +1874,8 @@ static void poll_orientation(uint32_t now_ms)
         } else if (!g_landscape && g_scr == CSCR_COVER_FLOW && g_cfg.rotate_mode == 0) {
             enter_screen(g_cf_return_scr);
         }
+        g_rot_anim = 1;
+        g_trans_dir = 0;
         g_dirty = 1;
     }
 }
@@ -2041,6 +2118,7 @@ void ui_tick(const InputState *in, uint32_t now_ms)
             int n = g_track_count > 0 ? g_track_count : 5;
             int d = (in->scroll != 0) ? (in->scroll > 0 ? 1 : -1) : ((in->pressed & BTN_RIGHT) ? 1 : -1);
             g_cf_idx = (g_cf_idx + d + n) % n;
+            g_cf_anim_dir = (d > 0) ? +1 : -1;
             g_dirty = 1;
         }
         if ((in->pressed & BTN_SELECT) && g_track_count > 0) {
@@ -2092,8 +2170,22 @@ void ui_tick(const InputState *in, uint32_t now_ms)
             enter_screen(g_prev_scr == CSCR_TRACKS ? CSCR_TRACKS : CSCR_MAIN);
             break;
         }
-        if (in->pressed & BTN_RIGHT) next_track(+1);
-        if (in->pressed & BTN_LEFT)  next_track(-1);
+        if (in->pressed & BTN_RIGHT) {
+            if (g_landscape && g_track_count > 1) {
+                memcpy(g_photo_disk_buf, g_fb, sizeof(g_fb));
+                g_photo_disk_loaded = -1;
+                g_land_slide_dir = +1;
+            }
+            next_track(+1);
+        }
+        if (in->pressed & BTN_LEFT) {
+            if (g_landscape && g_track_count > 1) {
+                memcpy(g_photo_disk_buf, g_fb, sizeof(g_fb));
+                g_photo_disk_loaded = -1;
+                g_land_slide_dir = -1;
+            }
+            next_track(-1);
+        }
         if (in->pressed & BTN_SELECT) {
             g_cfg.eq_preset = (uint8_t)((g_cfg.eq_preset + 1) % 4);
             hal_audio_set_eq(g_cfg.eq_preset); hal_settings_save(&g_cfg); g_dirty = 1;

@@ -194,11 +194,12 @@ def detect_usb_mode() -> Tuple[str, str]:
             return "emcore", "emCORE Recovery Bağlı (FFFF:E000 — NAND hazır)"
         if usb.core.find(idVendor=0x05AC, idProduct=0x1231, **kw) is not None:
             return "dfu", "DFU Modu Bağlı (05AC:1231 — wInd3x hazır)"
-        if usb.core.find(idVendor=0x05AC, idProduct=0x1265, **kw) is not None:
+        if usb.core.find(idVendor=0x05AC, idProduct=0x1265, **kw) is not None or \
+           usb.core.find(idVendor=0x1209, idProduct=0x5050, **kw) is not None:
             mnt = find_ipod_mount()
             if mnt:
                 return "disk", f"iPod Disk Modu Bağlı ({mnt})"
-            return "apple_usb", "iPod Nano 5G USB Bağlı (05AC:1265)"
+            return "apple_usb", "iPod Nano 5G USB Bağlı"
     except Exception:
         pass
 
