@@ -995,6 +995,19 @@ int hal_usb_msc_is_active(void)
     return (g_usb_started && g_usb_configured && !g_msc_ejected) ? 1 : 0;
 }
 
+void hal_usb_msc_dismiss(void)
+{
+    if (!g_usb_started || g_msc_ejected) return;
+    if (g_msc_dirty) {
+        nand_flush();
+        g_msc_dirty = 0;
+    }
+    g_msc_ejected   = 1;
+    g_ejected_event = 1;
+    /* Cleanly soft-disconnect USB data lines while keeping 500 mA USB charging active! */
+    DCTL |= (1u << 1); /* SftDiscon */
+}
+
 int hal_usb_msc_take_ejected_event(void)
 {
     int ev = g_ejected_event;

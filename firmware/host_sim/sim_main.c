@@ -25,7 +25,7 @@ void hal_rtc_read(RtcTime *t) { t->year = 2026; t->month = 12; t->day = 3; t->ho
 void hal_rtc_write(const RtcTime *t) { (void)t; }
 void hal_battery_read(BatteryInfo *b) { b->mv = 4080; b->percent = 86; b->usb_present = 0; b->charging = 0; }
 int  hal_hold_is_locked(void) { return 0; }
-int  hal_accel_read(int *ax, int *ay, int *az) { if (ax) *ax = 0; if (ay) *ay = 64; if (az) *az = 0; return 0; }
+int  hal_accel_read(int *ax, int *ay, int *az) { if (ax) *ax = 64; if (ay) *ay = 0; if (az) *az = 0; return 0; }
 void hal_settings_load(UserSettings *s) {
     s->wallpaper_idx = THEME_DARK_SLATE; s->accent_idx = HI_APPLE_BLUE;
     s->brightness = 80; s->volume = 70; s->wheel_sens = 1;
@@ -136,6 +136,7 @@ void hal_hw_get_diag(HwDiagInfo *out) {
 int  hal_storage_remount(void) { return 0; }
 void hal_usb_msc_poll(int v) { (void)v; }
 int  hal_usb_msc_is_active(void) { return 0; }
+void hal_usb_msc_dismiss(void) {}
 int  hal_usb_msc_take_ejected_event(void) { return 0; }
 void hal_usb_msc_get_stats(uint32_t *rd, uint32_t *wr, int *busy) {
     if (rd)   *rd   = 128;

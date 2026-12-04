@@ -212,6 +212,7 @@ int  hal_storage_remount(void);
 /* ---- USB 2.0 Hi-Speed Mass Storage (S5L8730 DWC2 OTG + FTL Read/Write) ---- */
 void hal_usb_msc_poll(int usb_vbus_present);
 int  hal_usb_msc_is_active(void);
+void hal_usb_msc_dismiss(void);
 int  hal_usb_msc_take_ejected_event(void);
 void hal_usb_msc_get_stats(uint32_t *rd_sectors, uint32_t *wr_sectors, int *busy_dir);
 

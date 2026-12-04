@@ -41,10 +41,16 @@ int main(void)
         hal_usb_msc_poll(vbus);
 
         if (hal_usb_msc_is_active()) {
-            /* High-throughput USB Mass Storage loop: service BOT continuously! */
+            /* High-throughput USB Mass Storage loop: service BOT continuously,
+             * and allow dismissing cleanly with Center button (BTN_SELECT) to keep charging! */
             static uint32_t last_usb_ui = 0;
-            if ((now - last_usb_ui) >= 180u) {
+            if ((now - last_usb_ui) >= 80u) {
                 last_usb_ui = now;
+                hal_wheel_poll(&in);
+                if (in.pressed & BTN_SELECT) {
+                    hal_usb_msc_dismiss();
+                    continue;
+                }
                 memset(&in, 0, sizeof(in));
                 ui_tick(&in, now);
                 if (ui_is_dirty()) {

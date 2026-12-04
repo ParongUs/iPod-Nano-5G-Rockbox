@@ -1645,7 +1645,7 @@ static void render_usb_disk(void)
 
     gfx_hairline(16, LCD_H - 42, LCD_W - 32);
     gfx_draw_text_centered(&font_micro, cx, LCD_H - 28,
-        L("PC'den Güvenli Çıkar yapın", "Safely Eject from PC when done"), th->text_dim, 220);
+        L("Orta Tuş (Select): Kapat ve Kullan", "Center (Select): Dismiss & Use"), th->text_dim, 235);
 }
 
 /* ============================================================================
@@ -1776,10 +1776,13 @@ static void poll_orientation(uint32_t now_ms)
             g_accel_ok = 1;
             int abx = ax < 0 ? -ax : ax;
             int aby = ay < 0 ? -ay : ay;
-            /* Scale-independent tilt hysteresis: works cleanly at +/-2g, +/-4g, or +/-8g! */
-            if (abx > 18 && abx * 2 > aby * 3) {
+            /* Hardware Nano 5G accelerometer PCB orientation (90 deg rotated on board):
+             *   - Upright (Portrait):  gravity along X (|ax| > |ay|)
+             *   - Sideways (Landscape): gravity along Y (|ay| > |ax|)
+             * Scale-independent tilt hysteresis works at +/-2g, +/-4g, or +/-8g! */
+            if (aby > 18 && aby * 2 > abx * 3) {
                 if (++g_accel_land_cnt >= 2) { want_land = 1; g_accel_port_cnt = 0; }
-            } else if (aby > 18 && aby * 2 > abx * 3) {
+            } else if (abx > 18 && abx * 2 > aby * 3) {
                 if (++g_accel_port_cnt >= 2) { want_land = 0; g_accel_land_cnt = 0; }
             }
         }
