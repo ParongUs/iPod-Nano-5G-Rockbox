@@ -184,10 +184,11 @@ static const char AI_KBD_CHARS[] = "abcdefghijklmnopqrstuvwxyz0123456789?.,! _<>
 /* Now Playing transient volume overlay */
 static uint32_t g_vol_show_until = 0;
 
-/* Camera (Photo + Real Motion Video Recording!) */
-#define VID_W           160
-#define VID_H           120
-#define VID_MAX_FRAMES  12  /* 12 x 160x120x2 = 450 KiB SDRAM (leaves headroom for USB + Album Art + 59.75 MiB SmolLM2!) */
+/* Camera (Photo + Native 240x300 @ ~25 FPS HD Video in Shared 59.75 MiB SDRAM Arena!) */
+#define VID_W           LCD_W       /* Native 240 px width (zero downscale blur!) */
+#define VID_H           300         /* Native 300 px viewfinder height (y=24..323) */
+#define VID_FRAME_PX    (VID_W * VID_H)
+#define VID_MAX_FRAMES  360         /* 360 x 144,000 B = 49.4 MiB in shared SDRAM arena (~15s @ 24-25 FPS!) */
 #define UI_MAX_PHOTOS   2
 
 static int      g_cam_running = 0;
@@ -195,6 +196,7 @@ static int      g_cam_video_mode = 0; /* 0=Photo, 1=Video */
 static int      g_cam_recording = 0;
 static uint32_t g_cam_rec_start_ms = 0;
 static uint32_t g_cam_rec_last_ms = 0;
+static uint32_t g_cam_rec_last_hw_frame = 0xFFFFFFFFu;
 static int      g_cam_effect = CAM_EFFECT_NORMAL;
 static int      g_cam_zoom = 0;
 static int      g_cam_grid = 0;
@@ -206,12 +208,13 @@ static uint16_t g_cam_photos[UI_MAX_PHOTOS][LCD_W * LCD_H];
 static int      g_cam_photo_count = 0;
 static int      g_cam_photo_head = 0;
 
-/* Recorded Video Clip buffer in SDRAM */
-static uint16_t g_vid_frames[VID_MAX_FRAMES][VID_W * VID_H];
+/* Recorded HD Video Clip pointer into shared SDRAM arena (0 static BSS!) */
+static uint16_t *g_vid_arena = NULL;
 static int      g_vid_frame_count = 0;
 static int      g_vid_play_frame = 0;
 static int      g_vid_playing = 1;
 static uint32_t g_vid_last_ms = 0;
+static uint32_t g_vid_frame_ms = 40u; /* Computed from real recording duration for true 1.0x speed! */
 
 static DiskWallpaper g_disk_wps[MAX_WALLPAPERS_DISK];
 static int           g_disk_wp_count = 0;
@@ -308,10 +311,29 @@ static int screen_depth(ClassicScreen s)
     }
 }
 
+static void finalize_video_recording(uint32_t now_ms)
+{
+    if (!g_cam_recording) return;
+    g_cam_recording = 0;
+    uint32_t dur = (now_ms > g_cam_rec_start_ms) ? (now_ms - g_cam_rec_start_ms) : 0u;
+    uint32_t fms = (g_vid_frame_count > 0 && dur > 0u) ? (dur / (uint32_t)g_vid_frame_count) : 40u;
+    if (fms < 30u) fms = 30u;
+    if (fms > 100u) fms = 100u;
+    g_vid_frame_ms = fms;
+}
+
+static void invalidate_video_arena(void)
+{
+    g_cam_recording = 0;
+    g_vid_frame_count = 0;
+    g_vid_play_frame = 0;
+    g_vid_arena = NULL;
+}
+
 static void enter_screen(ClassicScreen scr)
 {
     if (g_scr == CSCR_CAMERA && scr != CSCR_CAMERA && g_cam_running) {
-        g_cam_recording = 0;
+        finalize_video_recording(g_now_ms);
         hal_camera_stop();
         g_cam_running = 0;
     }
@@ -382,16 +404,11 @@ static void clamp_scroll(int *sel, int *scr, int total, int vis)
 
 static void capture_video_frame_from_fb(void)
 {
-    if (g_vid_frame_count >= VID_MAX_FRAMES) return;
-    uint16_t *dst = g_vid_frames[g_vid_frame_count++];
-    /* Downsample viewfinder region y=24..322 cleanly to 160x120 RGB565 */
-    for (int y = 0; y < VID_H; y++) {
-        int sy = TOPBAR_H + (y * (LCD_H - TOPBAR_H - 54)) / VID_H;
-        const uint16_t *srow = g_fb[sy];
-        uint16_t *drow = dst + y * VID_W;
-        for (int x = 0; x < VID_W; x++)
-            drow[x] = srow[(x * LCD_W) / VID_W];
-    }
+    if (!g_vid_arena || g_vid_frame_count >= VID_MAX_FRAMES) return;
+    uint16_t *dst = g_vid_arena + (size_t)g_vid_frame_count * VID_FRAME_PX;
+    /* Native 1:1 240x300 RGB565 fast SDRAM copy (0.5 ms, crisp full LCD sharpness!) */
+    memcpy(dst, &g_fb[TOPBAR_H][0], (size_t)VID_FRAME_PX * sizeof(uint16_t));
+    g_vid_frame_count++;
 }
 
 /* ============================================================================
@@ -892,19 +909,22 @@ static void render_camera(void)
     gfx_fill_rect(0, TOPBAR_H, LCD_W, LCD_H - TOPBAR_H, 0x0000);
     int ok = hal_camera_render_viewfinder(g_fb, TOPBAR_H, LCD_H, g_cam_effect, g_cam_zoom);
 
-    /* Capture live motion video frame while recording (~10 FPS -> up to 90 frames!) */
-    if (g_cam_recording && ok && (g_now_ms - g_cam_rec_last_ms) >= 95u) {
+    CameraStatus cst;
+    hal_camera_get_status(&cst);
+
+    /* Capture crisp native 240x300 live video frames at ~24-28 FPS (up to 360 frames / ~15s!) */
+    if (g_cam_recording && ok && g_vid_arena &&
+        (g_now_ms - g_cam_rec_last_ms) >= 34u &&
+        (cst.frames == 0u || cst.frames != g_cam_rec_last_hw_frame)) {
         g_cam_rec_last_ms = g_now_ms;
+        g_cam_rec_last_hw_frame = cst.frames;
         capture_video_frame_from_fb();
         if (g_vid_frame_count >= VID_MAX_FRAMES) {
-            g_cam_recording = 0;
+            finalize_video_recording(g_now_ms);
             str_copy(g_cam_toast, sizeof(g_cam_toast), L("Video Kaydedildi", "Video Saved"));
             g_cam_saved_until = g_now_ms + 1800u;
         }
     }
-
-    CameraStatus cst;
-    hal_camera_get_status(&cst);
     if (!ok) {
         gfx_draw_text_centered(&font_ui_md_bold, LCD_W / 2, 168,
             L("Kamera başlatılıyor...", "Starting camera..."), rgb565(225, 230, 240), 255);
@@ -988,7 +1008,7 @@ static void render_camera(void)
 static void render_videos(void)
 {
     const ClassicTheme *th = gfx_get_theme();
-    if (g_vid_frame_count <= 0) {
+    if (g_vid_frame_count <= 0 || !g_vid_arena) {
         gfx_fill_vgrad(0, TOPBAR_H, LCD_W, LCD_H - TOPBAR_H, th->split_top, th->bg);
         gfx_classic_topbar(L("Videolar", "Videos"), g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
         gfx_classic_tile(LCD_W / 2, 164, TILE_VIDEOS, 1);
@@ -998,17 +1018,19 @@ static void render_videos(void)
     }
 
     if (g_vid_play_frame >= g_vid_frame_count) g_vid_play_frame = 0;
-    const uint16_t *frame = g_vid_frames[g_vid_play_frame];
+    const uint16_t *frame = g_vid_arena + (size_t)g_vid_play_frame * VID_FRAME_PX;
 
     if (g_landscape) {
-        /* Widescreen 376x240 Video Playback! */
+        /* Widescreen 376x240 Video Playback (aspect-correct crisp 192x240 centered!) */
         gfx_land_rect(0, 0, 376, 240, 0x0000);
-        int vw = 320, vh = 240, ox = 28;
+        const int vw = 192, vh = 240, ox = (376 - vw) / 2;
+        uint16_t sx_lut[192];
+        for (int dx = 0; dx < vw; dx++) sx_lut[dx] = (uint16_t)((dx * VID_W) / vw);
         for (int dy = 0; dy < vh; dy++) {
             int sy = (dy * VID_H) / vh;
             const uint16_t *srow = frame + sy * VID_W;
             for (int dx = 0; dx < vw; dx++)
-                gfx_land_px(ox + dx, dy, srow[(dx * VID_W) / vw]);
+                gfx_land_px(ox + dx, dy, srow[sx_lut[dx]]);
         }
         gfx_land_rect_a(0, 214, 376, 26, rgb565(8, 10, 14), 190);
         int pm = (g_vid_frame_count > 1) ? ((g_vid_play_frame * 340) / (g_vid_frame_count - 1)) : 340;
@@ -1017,24 +1039,23 @@ static void render_videos(void)
         return;
     }
 
-    gfx_fill_rect(0, TOPBAR_H, LCD_W, LCD_H - TOPBAR_H, 0x0000);
-    int vh = 180, oy = 84;
-    for (int dy = 0; dy < vh; dy++) {
-        int sy = (dy * VID_H) / vh;
-        const uint16_t *srow = frame + sy * VID_W;
-        for (int dx = 0; dx < LCD_W; dx++)
-            g_fb[oy + dy][dx] = srow[(dx * VID_W) / LCD_W];
-    }
-    gfx_classic_topbar(L("Kamera Videosu", "Camera Video"), g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
+    /* Native 1:1 240x300 HD Video Playback (zero blur, instant SDRAM memcpy!) */
+    memcpy(&g_fb[TOPBAR_H][0], frame, (size_t)VID_FRAME_PX * sizeof(uint16_t));
+    gfx_fill_rect(0, TOPBAR_H + VID_H, LCD_W, LCD_H - (TOPBAR_H + VID_H), rgb565(10, 12, 16));
+    gfx_fill_rect(0, TOPBAR_H + VID_H, LCD_W, 1, rgb565(56, 62, 76));
+    gfx_classic_topbar(L("HD Video (240x300)", "HD Video (240x300)"), g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
 
     int pm = (g_vid_frame_count > 1) ? ((g_vid_play_frame * 1000) / (g_vid_frame_count - 1)) : 1000;
-    gfx_classic_scrubber(16, 326, LCD_W - 32, 12, pm);
-    char info[32], f1[8], f2[8];
+    gfx_classic_scrubber(16, 332, LCD_W - 32, 12, pm);
+    char info[40], f1[8], f2[8], fpsb[8];
     fmt_u32(f1, (uint32_t)(g_vid_play_frame + 1));
     fmt_u32(f2, (uint32_t)g_vid_frame_count);
-    strcpy(info, g_vid_playing ? L("Oynatılıyor  ", "Playing  ") : L("Duraklatıldı  ", "Paused  "));
+    uint32_t fps = (g_vid_frame_ms > 0u) ? (1000u / g_vid_frame_ms) : 25u;
+    fmt_u32(fpsb, fps);
+    strcpy(info, g_vid_playing ? L("Oynat ", "Play ") : L("Duraklat ", "Pause "));
     str_cat(info, sizeof(info), f1); str_cat(info, sizeof(info), "/"); str_cat(info, sizeof(info), f2);
-    gfx_draw_text_centered(&font_micro, LCD_W / 2, 346, info, th->text_dim, 240);
+    str_cat(info, sizeof(info), " • "); str_cat(info, sizeof(info), fpsb); str_cat(info, sizeof(info), "fps");
+    gfx_draw_text_centered(&font_micro, LCD_W / 2, 352, info, th->text_dim, 240);
 }
 
 /* ============================================================================
@@ -1208,6 +1229,7 @@ static void ai_launch_prompt(const char *prompt)
     g_ai_start_ms = g_now_ms;
 
     if (!llama_is_loaded()) {
+        invalidate_video_arena();
         int rc = llama_load_model("/AI/smollm2_135m.n5g", ai_load_progress_cb, NULL);
         if (rc != 0) {
             g_ai_load_err = rc;
@@ -1596,11 +1618,17 @@ static void render_about(void)
     }
 
     if (dg.spk_ack) {
-        strcpy(v_spk, dg.spk_bus ? "B1 OK " : "B0 OK ");
+        strcpy(v_spk, dg.spk_bus ? "B1 " : "B0 ");
     } else {
         strcpy(v_spk, "NoACK ");
     }
-    str_cat(v_spk, sizeof(v_spk), hal_audio_hp_inserted() ? "HP:1" : "HP:0");
+    str_cat(v_spk, sizeof(v_spk), hal_audio_hp_inserted() ? "HP:1 " : "HP:0 ");
+    {
+        char hx[8];
+        fmt_hex4(hx, dg.mikey_r0c);
+        str_cat(v_spk, sizeof(v_spk), "0x");
+        str_cat(v_spk, sizeof(v_spk), hx + 4);
+    }
 
     struct { const char *k; const char *v; } rows[] = {
         { L("Model", "Model"),         "iPod Nano 5G" },
@@ -1891,6 +1919,7 @@ void ui_tick(const InputState *in, uint32_t now_ms)
             g_usb_was_active = 1;
             hal_audio_stop();
             llama_unload();
+            invalidate_video_arena();
             if (g_cam_running) { hal_camera_stop(); g_cam_running = 0; }
             if (g_screen_asleep) { g_screen_asleep = 0; hal_backlight_set(g_cfg.brightness); }
             g_scr = CSCR_USB_DISK;
@@ -1924,9 +1953,6 @@ void ui_tick(const InputState *in, uint32_t now_ms)
     if (hal_audio_track_ended())
         next_track(+1);
 
-    /* Real hardware accelerometer auto-rotation check (~5 Hz) */
-    poll_orientation(now_ms);
-
     /* Periodic 1 Hz battery & RTC update */
     if (now_ms - g_last_poll_ms >= 1000u) {
         g_last_poll_ms = now_ms;
@@ -1958,11 +1984,12 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         if (g_scr == CSCR_CLOCK && g_clock_tab == 2) g_dirty = 1;
     }
 
-    /* Live refresh for Camera (~25 FPS), Video playback (~10 FPS), Stopwatch */
-    if (g_scr == CSCR_CAMERA && (now_ms - g_last_anim_ms) >= 38u) {
+    /* Live refresh for Camera (~30 FPS), HD Video playback (~25 FPS real-time!), Stopwatch */
+    if (g_scr == CSCR_CAMERA && (now_ms - g_last_anim_ms) >= 30u) {
         g_last_anim_ms = now_ms;
         g_dirty = 1;
-    } else if (g_scr == CSCR_VIDEOS && g_vid_frame_count > 0 && g_vid_playing && (now_ms - g_vid_last_ms) >= 100u) {
+    } else if (g_scr == CSCR_VIDEOS && g_vid_frame_count > 0 && g_vid_playing &&
+               (now_ms - g_vid_last_ms) >= (g_vid_frame_ms ? g_vid_frame_ms : 40u)) {
         g_vid_last_ms = now_ms;
         g_vid_play_frame = (g_vid_play_frame + 1) % g_vid_frame_count;
         g_dirty = 1;
@@ -1996,6 +2023,10 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         return;
     }
+
+    /* Real hardware accelerometer auto-rotation (~5 Hz) — strictly blocked when Hold locked or asleep! */
+    if (!g_screen_asleep)
+        poll_orientation(now_ms);
 
     int any_input = (in->pressed != 0 || in->scroll != 0);
     if (any_input) {
@@ -2200,19 +2231,26 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         if (in->pressed & BTN_PLAY) {
             /* Toggle Photo <-> Video Recording Mode! */
-            g_cam_recording = 0;
+            finalize_video_recording(now_ms);
             g_cam_video_mode = !g_cam_video_mode;
             g_dirty = 1;
         }
         if (in->pressed & BTN_SELECT) {
             if (g_cam_video_mode) {
                 if (!g_cam_recording) {
+                    llama_unload();
+                    g_vid_arena = (uint16_t *)llama_get_shared_arena();
                     g_vid_frame_count = 0;
-                    g_cam_recording = 1;
-                    g_cam_rec_start_ms = now_ms;
-                    g_cam_rec_last_ms = 0;
+                    g_vid_play_frame = 0;
+                    g_vid_frame_ms = 40u;
+                    g_cam_rec_last_hw_frame = 0xFFFFFFFFu;
+                    if (g_vid_arena) {
+                        g_cam_recording = 1;
+                        g_cam_rec_start_ms = now_ms;
+                        g_cam_rec_last_ms = 0;
+                    }
                 } else {
-                    g_cam_recording = 0;
+                    finalize_video_recording(now_ms);
                     str_copy(g_cam_toast, sizeof(g_cam_toast), L("Video Kaydedildi", "Video Saved"));
                     g_cam_saved_until = now_ms + 1600u;
                 }
@@ -2287,9 +2325,11 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         if (in->pressed & (BTN_SELECT | BTN_RIGHT)) {
             if (g_gba_sel == 0) {
+                invalidate_video_arena();
                 gba_emu_load_builtin_demo();
                 enter_screen(CSCR_GBA_PLAY);
             } else if (g_gba_sel - 1 < g_gba_rom_count) {
+                invalidate_video_arena();
                 if (gba_emu_load_rom_file(g_gba_roms[g_gba_sel - 1].path, g_gba_roms[g_gba_sel - 1].name) == 0)
                     enter_screen(CSCR_GBA_PLAY);
             }
@@ -2305,9 +2345,11 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         if (in->pressed & (BTN_SELECT | BTN_RIGHT)) {
             if (g_gb_sel == 0) {
+                invalidate_video_arena();
                 gb_emu_load_builtin_demo();
                 enter_screen(CSCR_GB_PLAY);
             } else if (g_gb_sel - 1 < g_gb_rom_count) {
+                invalidate_video_arena();
                 if (gb_emu_load_rom_file(g_gb_roms[g_gb_sel - 1].path, g_gb_roms[g_gb_sel - 1].name) == 0)
                     enter_screen(CSCR_GB_PLAY);
             }

@@ -31,6 +31,8 @@ static volatile uint32_t g_cam_overflows   = 0;
 static uint16_t          g_sensor_id       = 0;
 static uint32_t          g_camif_id        = 0;
 static uint32_t          g_aux_id          = 0;
+static uint32_t          g_cam_inval_frame = 0xFFFFFFFFu;
+static int               g_cam_inval_slot  = -1;
 
 /* ---- Sensor I2C Helpers ---- */
 static int s7692_wr(uint8_t reg, uint8_t val)
@@ -157,6 +159,8 @@ int hal_camera_start(void)
     g_cam_overflows = 0;
     g_cam_ready_slot = -1;
     g_cam_write_slot = 0;
+    g_cam_inval_frame = 0xFFFFFFFFu;
+    g_cam_inval_slot  = -1;
 
     /* 1. Power LDO4 to 2800 mV (PMU reg 0x1C = 0x10, reg 0x10 bit 5) */
     hal_pmu_wr(0x1C, 0x10u);
@@ -362,6 +366,23 @@ static inline uint16_t yuv_to_rgb565_fx(int Y, int U, int V, int effect)
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
+static inline uint16_t yuv_to_rgb565_fast(int Y, int U, int V)
+{
+    int c = Y - 16;
+    if (c < 0) c = 0;
+    int d = U - 128;
+    int e = V - 128;
+
+    int y298 = 298 * c + 128;
+    int r = (y298 + 409 * e) >> 8;
+    int g = (y298 - 100 * d - 208 * e) >> 8;
+    int b = (y298 + 516 * d) >> 8;
+    if ((unsigned)r > 255u) r = (r < 0) ? 0 : 255;
+    if ((unsigned)g > 255u) g = (g < 0) ? 0 : 255;
+    if ((unsigned)b > 255u) b = (b < 0) ? 0 : 255;
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
 static void render_cam_rect(uint16_t *dst_row_base, int dst_stride, int dst_w, int dst_h,
                             int effect, int zoom_idx)
 {
@@ -370,7 +391,12 @@ static void render_cam_rect(uint16_t *dst_row_base, int dst_stride, int dst_w, i
 
     const uint8_t *y_plane  = &cam_buf[slot][0];
     const uint8_t *uv_plane = &cam_buf[slot][CAM_Y_SIZE];
-    hal_dcache_invalidate(cam_buf[slot], CAM_BUF_SIZE);
+    uint32_t cur_fr = g_cam_frames;
+    if (cur_fr != g_cam_inval_frame || slot != g_cam_inval_slot) {
+        hal_dcache_invalidate(cam_buf[slot], CAM_BUF_SIZE);
+        g_cam_inval_frame = cur_fr;
+        g_cam_inval_slot  = slot;
+    }
 
     /* Hardware camera sensor (640x480) is physically mounted 90 deg CCW inside iPod Nano 5G:
      *   - Sensor X (0..639) runs TOP -> BOTTOM along portrait Y (dy)
@@ -391,21 +417,55 @@ static void render_cam_rect(uint16_t *dst_row_base, int dst_stride, int dst_w, i
     int sx0 = (CAM_W - crop_sx) / 2;
     int sy0 = (CAM_H - crop_sy) / 2;
 
+    /* Precompute row/column lookup tables ONCE (eliminates 72,000 software divisions/frame!) */
+    int sy_row_off[LCD_W];
+    uint16_t sx_map[LCD_H];
+    if (dst_w > LCD_W) dst_w = LCD_W;
+    if (dst_h > LCD_H) dst_h = LCD_H;
+    for (int dx = 0; dx < dst_w; dx++) {
+        int sy = sy0 + ((dst_w - 1 - dx) * crop_sy) / dst_w;
+        if (sy < 0) sy = 0;
+        else if (sy >= CAM_H) sy = CAM_H - 1;
+        sy_row_off[dx] = sy * CAM_W;
+    }
     for (int dy = 0; dy < dst_h; dy++) {
         int sx = sx0 + (dy * crop_sx) / dst_h;
         if (sx >= CAM_W) sx = CAM_W - 1;
-        int uvi = sx & ~1;
-        uint16_t *out = dst_row_base + dy * dst_stride;
+        sx_map[dy] = (uint16_t)sx;
+    }
 
-        for (int dx = 0; dx < dst_w; dx++) {
-            int sy = sy0 + ((dst_w - 1 - dx) * crop_sy) / dst_w;
-            if (sy < 0) sy = 0;
-            else if (sy >= CAM_H) sy = CAM_H - 1;
-            int row_off = sy * CAM_W;
-            int Y = y_plane[row_off + sx];
-            int U = uv_plane[row_off + uvi];
-            int V = uv_plane[row_off + uvi + 1];
-            out[dx] = yuv_to_rgb565_fx(Y, U, V, effect);
+    /* Cache-tiled 16-row 90-deg CW rotation:
+     *   - 16 rows of dst = 7.68 KiB (stays 100% hot in ARM11 16 KiB L1 D-cache!)
+     *   - Inner loop walks sx sequentially along one contiguous Y/UV sensor line! */
+    for (int dy0 = 0; dy0 < dst_h; dy0 += 16) {
+        int dy1 = dy0 + 16;
+        if (dy1 > dst_h) dy1 = dst_h;
+        if (effect == CAM_EFFECT_NORMAL) {
+            for (int dx = 0; dx < dst_w; dx++) {
+                int off = sy_row_off[dx];
+                const uint8_t *yrow  = y_plane + off;
+                const uint8_t *uvrow = uv_plane + off;
+                uint16_t *col = dst_row_base + dy0 * dst_stride + dx;
+                for (int dy = dy0; dy < dy1; dy++) {
+                    int sx = sx_map[dy];
+                    int uvi = sx & ~1;
+                    *col = yuv_to_rgb565_fast(yrow[sx], uvrow[uvi], uvrow[uvi + 1]);
+                    col += dst_stride;
+                }
+            }
+        } else {
+            for (int dx = 0; dx < dst_w; dx++) {
+                int off = sy_row_off[dx];
+                const uint8_t *yrow  = y_plane + off;
+                const uint8_t *uvrow = uv_plane + off;
+                uint16_t *col = dst_row_base + dy0 * dst_stride + dx;
+                for (int dy = dy0; dy < dy1; dy++) {
+                    int sx = sx_map[dy];
+                    int uvi = sx & ~1;
+                    *col = yuv_to_rgb565_fx(yrow[sx], uvrow[uvi], uvrow[uvi + 1], effect);
+                    col += dst_stride;
+                }
+            }
         }
     }
 }

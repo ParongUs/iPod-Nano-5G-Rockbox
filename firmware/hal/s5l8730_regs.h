@@ -122,6 +122,8 @@ static inline void hw_clockgate_enable(int gate, int enable)
 #define DMAC0INTTCCLR     (*(volatile uint32_t *)(DMAC0_BASE + 0x08u))
 #define DMAC0INTERRSTS    (*(volatile uint32_t *)(DMAC0_BASE + 0x0Cu))
 #define DMAC0INTERRCLR    (*(volatile uint32_t *)(DMAC0_BASE + 0x10u))
+#define DMAC0RAWINTTCSTS  (*(volatile uint32_t *)(DMAC0_BASE + 0x14u))
+#define DMAC0RAWINTERRSTS (*(volatile uint32_t *)(DMAC0_BASE + 0x18u))
 #define DMAC0CONFIG       (*(volatile uint32_t *)(DMAC0_BASE + 0x30u))
 #define DMAC0_CH(c, off)  (*(volatile uint32_t *)(DMAC0_BASE + 0x100u + 0x20u * (c) + (off)))
 

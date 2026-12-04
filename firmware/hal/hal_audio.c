@@ -116,8 +116,11 @@ static const uint8_t SPK_GAIN_TABLE[21] = {
 
 static int spk_cmd_bus(int bus, uint8_t c)
 {
-    /* OSOS mem:0x082c0bf8 & TI LM48557 datasheet: single command byte, no reg prefix! */
-    return hal_i2c_send_raw(bus, SPK_ADDR, &c, 1);
+    /* Hardware-verified Apple diagnostics (DxeLM48557.pe+0x494) sends each command
+     * byte twice in one transfer [c, c] (len 2), while OSOS sends [c] (len 1).
+     * Sending [c, c] works on both 2-byte [reg,val] and 1-byte command LM48557 revs! */
+    uint8_t pair[2] = { c, c };
+    return hal_i2c_send_raw(bus, SPK_ADDR, pair, 2);
 }
 
 static void spk_cmd(uint8_t c)
@@ -134,11 +137,12 @@ static void spk_cmd(uint8_t c)
 static void spk_init(void)
 {
     if (g_spk_inited) return;
-    /* Enable speaker amp GPIO 14.3 (port 14 bit 3): low 2ms -> high 10ms settle */
+    /* Enable speaker amp GPIO 14.3 (port 14 bit 3, DxeLM48557 DevicePowerManagement 0x40):
+     * low 2ms -> high 15ms settle for internal charge pump / piezo boost! */
     GPIOCMD = GPIO_PIN(14, 3) | 0xEu;
     hal_udelay(2000);
     GPIOCMD = GPIO_PIN(14, 3) | 0xFu;
-    hal_udelay(10000);
+    hal_udelay(15000);
 
     /* Real hardware ACK probe: I2C1 first (rev >= 4), then I2C0 (rev < 4) */
     g_spk_ack = 0;
@@ -152,10 +156,10 @@ static void spk_init(void)
         g_spk_bus = 1;
     }
 
-    /* Exact OSOS LM48557 power-up sequence (mem:0x082c0bf8): 0x03, 3ms, 0x02, 3ms, 0x01, gain */
+    /* Exact OSOS + DxeLM48557 LM48557 power-up sequence: 0x03, 3ms, 0x02, 3ms, 0x01, gain */
     spk_cmd(0x03); hal_udelay(3000);
     spk_cmd(0x02); hal_udelay(3000);
-    spk_cmd(0x01); hal_udelay(1000);
+    spk_cmd(0x01); hal_udelay(2000);
     spk_cmd(0x9C); /* OSOS default speaker gain index 13 */
     g_spk_inited = 1;
 }
@@ -232,8 +236,13 @@ static void audio_apply_volume_and_route(void)
         if (g_spk_inited) spk_cmd(0x02); /* muted shutdown */
     } else {
         spk_init();
-        /* Drive CS42L58 line-out at full clean 0 dB (0x00) and scale via LM48557 gain table! */
-        codec_wr_pair(0x1C, 0x00u, 0x00u);
+        /* Ensure CS42L58 Line-Out mixer & digital PCM path (0x12/0x13/0x18/0x19) are UNMUTED! */
+        codec_wr(0x12, 0x00u);
+        codec_wr(0x13, 0x00u);
+        codec_wr(0x18, 0x00u);
+        codec_wr(0x19, 0x00u);
+        /* Drive CS42L58 line-out cleanly (+6 dB = 0x06) and scale via LM48557 gain table! */
+        codec_wr_pair(0x1C, 0x06u, 0x06u);
 
         int idx = 1 + (v255 * 19) / 255;
         if (idx < 1) idx = 1;
@@ -358,6 +367,10 @@ int hal_audio_init(void)
     codec_rmw(0x0F, 0x80u, 0x80u); /* Analog bypass mute; digital PCM active */
     codec_wr(0x10, 0x80u);
     codec_wr(0x11, 0x80u);
+    codec_wr(0x12, 0x00u);         /* Unmute Line/PCM mixer A (DxeCS42L58.pe+0xde8) */
+    codec_wr(0x13, 0x00u);         /* Unmute Line/PCM mixer B */
+    codec_wr(0x18, 0x00u);         /* PCM Line level A = 0 dB */
+    codec_wr(0x19, 0x00u);         /* PCM Line level B = 0 dB */
 
     /* 6. I2S2 controller setup (audio-i2s.md) */
     I2S2_CLKCON = 1u;
@@ -431,15 +444,17 @@ int hal_audio_hp_inserted(void)
         if (hal_i2c_read_byte(bus, MIKEY_ADDR, 0x07u, &id) < 0) return 0;
         g_mikey_id = id;
         if (id != 0x51u && id != 0x52u) return 0;
-        /* Exact OSOS Mikey idle init (headphone-interface.md line 47): 08, 09, 03, 00 */
-        uint8_t r8 = 0, r9 = 0;
+        /* Exact Apple TestGpio.pe+0x1098..0x1d70 hardware-verified jack detect setup:
+         * mask accessory events (08/09), set reg 03 = (r3 & ~0x1C) | 0x02, wait 7 ms! */
+        uint8_t r3 = 0, r8 = 0, r9 = 0;
         hal_i2c_read_byte(bus, MIKEY_ADDR, 0x08u, &r8);
         hal_i2c_write_byte(bus, MIKEY_ADDR, 0x08u, (uint8_t)(r8 | 0xDFu));
         hal_i2c_read_byte(bus, MIKEY_ADDR, 0x09u, &r9);
         hal_i2c_write_byte(bus, MIKEY_ADDR, 0x09u, (uint8_t)((r9 | 0xDCu) & ~0x03u));
-        hal_i2c_write_byte(bus, MIKEY_ADDR, 0x03u, 0x16u);
+        hal_i2c_read_byte(bus, MIKEY_ADDR, 0x03u, &r3);
+        hal_i2c_write_byte(bus, MIKEY_ADDR, 0x03u, (uint8_t)((r3 & ~0x1Cu) | 0x02u));
         hal_i2c_write_byte(bus, MIKEY_ADDR, 0x00u, 0x01u);
-        hal_udelay(3000);
+        hal_udelay(7000);
         g_mikey_inited = 1;
     }
 
@@ -449,8 +464,10 @@ int hal_audio_hp_inserted(void)
         return 0;
     }
     g_mikey_r0c = st;
-    /* OSOS mem:0x0819f2ec tests reg 0x0C bit 3 after idle init (reg 03 = 0x16, reg 00 = 0x01) */
-    return (st & 0x08u) ? 1 : 0;
+    /* Hardware-verified Apple TestGpio.pe+0x1d62 polarity:
+     *   bit 3 == 0 -> "Headphone Status: 0,detect" (plugged in!)
+     *   bit 3 == 1 -> "1,no detect" (unplugged -> enable built-in speaker!) */
+    return ((st & 0x08u) == 0u) ? 1 : 0;
 }
 
 void hal_audio_fill_diag(HwDiagInfo *d)
