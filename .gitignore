@@ -1,0 +1,38 @@
+# Build outputs
+firmware/build/
+*.o
+*.elf
+*.bin
+*.map
+*.dis
+*.ppm
+!installer/payloads/stub.bin
+!installer/payloads/bootstub.bin
+
+# Python environments & caches
+.venv/
+installer/.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Proprietary Apple firmware, user backups, ROMs, and large ML weights (NEVER COMMIT!)
+*.MSE
+*.mse
+*.ipsw
+*.IPSW
+*.n5g
+*.gba
+*.gb
+*.gbc
+*.sav
+*.mp3
+*.otf
+*.ttf
+backups/
+installer/bin/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+*.swp

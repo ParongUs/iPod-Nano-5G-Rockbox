@@ -1,0 +1,33 @@
+name: Build & Verify Dark Classic OS
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM & Host Toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-arm-none-eabi python3 python3-pil
+
+      - name: Build Host Simulator & ARM S5L8730 Firmware
+        run: python3 firmware/build.py --all --clean
+
+      - name: Verify Installer Syntax
+        run: python3 -m py_compile installer/nano5g_jailbreak.py installer/payloads/make_exploit_font.py installer/payloads/make_star_font.py
+
+      - name: Upload Built Firmware & Preview Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dark-classic-build
+          path: |
+            firmware/build/rockbox.ipod
+            firmware/build/preview_screens.png

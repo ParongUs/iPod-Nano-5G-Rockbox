@@ -1,0 +1,7 @@
+# Apple iPod Nano 5G (S5L8730) udev rules for non-root USB access on Linux
+# DFU Mode (05AC:1231)
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1231", MODE="0666", TAG+="uaccess"
+# emCORE Recovery Mode (FFFF:E000)
+SUBSYSTEM=="usb", ATTR{idVendor}=="ffff", ATTR{idProduct}=="e000", MODE="0666", TAG+="uaccess"
+# iPod Nano 5G Normal / USB Mass Storage Mode (05AC:1265)
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1265", MODE="0666", TAG+="uaccess"
