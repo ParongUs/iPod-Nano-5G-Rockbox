@@ -363,6 +363,18 @@ static int mp3_open(void)
     }
     set_srate_raw(44100);
     g_bitrate = 192000;
+    /* Peek first valid MP3 header so 48 kHz / 32 kHz / 22 kHz tracks report exact rate BEFORE DMA starts! */
+    if (g_in_left >= 4) {
+        int off = MP3FindSyncWord(g_in_ptr, g_in_left);
+        if (off >= 0 && off + 4 <= g_in_left) {
+            MP3FrameInfo fi;
+            if (MP3GetNextFrameInfo(g_mp3_dec, &fi, g_in_ptr + off) == ERR_MP3_NONE) {
+                if (fi.samprate > 0) set_srate_raw(fi.samprate);
+                if (fi.bitrate > 0)  g_bitrate = (uint32_t)fi.bitrate;
+                if (fi.nChans > 0)   g_channels = fi.nChans;
+            }
+        }
+    }
     return 0;
 }
 

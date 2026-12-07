@@ -857,7 +857,9 @@ static void render_now_playing(void)
     }
 
     const TrackInfo *tr = &g_tracks[g_cur_track];
+    hal_audio_service();
     const uint16_t *art = album_art_get_hero(g_cur_track, tr->path);
+    hal_audio_service();
 
     /* Widescreen 376x240 Landscape Now Playing when tilted or Yatay mode active! */
     if (g_landscape) {
@@ -2158,15 +2160,15 @@ static void update_power_policy(uint32_t now_ms)
         hal_power_set_cpu_level(PWR_CPU_HIGH, 0);
     } else if (g_screen_asleep) {
         if (playing) {
-            /* MP3 decode needs ~15 MHz; 137 MHz (Balanced) or 68 MHz (Max) saves huge battery! */
-            hal_power_set_cpu_level(g_cfg.power_mode == PWR_MODE_MAXSAVE ? PWR_CPU_LOW : PWR_CPU_MED, 0);
+            /* Keep 137 MHz during playback so Opus/FLAC/MP3 never underrun! */
+            hal_power_set_cpu_level(PWR_CPU_MED, 0);
         } else {
             /* Pocket standby: 68.67 MHz + 1050 mV undervolt (verified diag sleep state!) */
             hal_power_set_cpu_level(PWR_CPU_LOW, 1);
         }
     } else {
         int idle_recent = (g_last_input_ms && (now_ms - g_last_input_ms) >= 1500u);
-        if (g_cfg.power_mode == PWR_MODE_MAXSAVE)
+        if (g_cfg.power_mode == PWR_MODE_MAXSAVE && !playing)
             hal_power_set_cpu_level(idle_recent ? PWR_CPU_LOW : PWR_CPU_MED, 0);
         else
             hal_power_set_cpu_level(idle_recent ? PWR_CPU_MED : PWR_CPU_HIGH, 0);

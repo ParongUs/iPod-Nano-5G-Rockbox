@@ -30,8 +30,8 @@ extern void hal_fs_close(int fd);
 #define MIKEY_ADDR  0x72u
 
 #define DMA_CH       0
-#define RING_CHUNKS  8
-#define CHUNK_SAMPS  2304   /* 1152 stereo frames = 2304 int16 halfwords (1 MP3 frame!) */
+#define RING_CHUNKS  12     /* 12 x 26.1 ms = 313 ms jitter-proof PCM ring! */
+#define CHUNK_SAMPS  2304   /* 1152 stereo frames = 2304 int16 halfwords */
 
 typedef struct {
     uint32_t src;
@@ -152,7 +152,32 @@ static void spk_init(void)
     g_spk_inited = 1;
 }
 
-/* ---- Sample Rate Table (hw_docs/audio-i2s.md) ---- */
+/* ---- Clean I2S2 FIFO Reset + MCLK + Sample Rate (hw_docs/audio-i2s.md & audio-codec.md) ---- */
+static void mclk_configure_6mhz(void)
+{
+    /* Enable MCLK pad drive (hw_docs/gpio-pinmux.md: 0x3CF00380 |= 3),
+     * gate off, set source 0 (24 MHz OSC) / div 4 = 6 MHz, wait 100 us BEFORE ungating! */
+    GPIO_MEMCTRL |= 3u;
+    CLKCON4 |= (1u << 15);
+    CLKCON4 = (CLKCON4 & ~0x7FFFu) | 3u;
+    hal_udelay(100);
+    CLKCON4 &= ~(1u << 15);
+    hal_udelay(100);
+}
+
+static void i2s2_reset_tx_fifo(uint32_t div)
+{
+    /* Full I2S2 TX reset so leftover odd halfwords can NEVER cause bit/channel slip! */
+    I2S2_TXCOM = 0u;
+    I2S2_CLKCON = 0u;
+    for (int t = 0; t < 2000 && ((I2S2_CLKCON & 2u) == 0u); t++)
+        __asm__ volatile("nop");
+    I2S2_CLKCON = 1u;
+    I2S2_TXCON  = 0x03100099u; /* Apple Nano 5G OSOS + Diag codec mode 1 */
+    I2S2_DIV    = div;
+    I2S2_RXCON  = 0x00001000u;
+}
+
 static void audio_set_samplerate(int hz)
 {
     uint32_t div = 136;
@@ -169,14 +194,10 @@ static void audio_set_samplerate(int hz)
     else                  { div = 125; code = 0x09; hz = 48000; }
 
     g_cur_srate = hz;
-    I2S2_DIV = div;
-
-    /* Disable MCLK, configure source 0 / div 4, re-enable MCLK, update codec reg 05 */
-    CLKCON4 |= (1u << 15);
-    CLKCON4 = (CLKCON4 & ~0x7FFFu) | 3u;
-    CLKCON4 &= ~(1u << 15);
-    hal_udelay(100);
+    i2s2_reset_tx_fifo(div);
+    mclk_configure_6mhz();
     codec_rmw(0x05, 0x1Fu, code);
+    hal_udelay(1000);
 }
 
 static void audio_apply_volume_and_route(void)
@@ -207,8 +228,9 @@ static void audio_apply_volume_and_route(void)
     if (v255 < 0) v255 = 0;
     if (v255 > 255) v255 = 255;
 
-    /* Headphone volume (audio-codec.md: clamp(-67 + (v*70>>8), -60, 12) & 0x7F; bit7=mute) */
-    if (!want_hp || g_volume <= 0 || mp3_paused) {
+    /* Headphone volume (audio-codec.md: clamp(-67 + (v*70>>8), -60, 0) & 0x7F; bit7=mute)
+     * Keep outputs muted whenever playback is idle/paused to eliminate idle DAC hiss! */
+    if (!want_hp || g_volume <= 0 || mp3_paused || !mp3_playing) {
         codec_wr_pair(0x1A, 0xC4u, 0xC4u); /* Muted */
     } else {
         int db = -67 + ((v255 * 70) >> 8);
@@ -226,17 +248,18 @@ static void audio_apply_volume_and_route(void)
         /* Re-assert speaker enable GPIO 14.3 if powered down during idle */
         GPIOCMD = GPIO_PIN(14, 3) | 0xFu;
         spk_init();
-        /* Ensure CS42L58 Line-Out mixer & digital PCM path (0x12/0x13/0x18/0x19) are UNMUTED! */
+        /* Keep CS42L58 Line-Out clean at 0 dB (0x00) — +6 dB clips the LM48557 piezo amp! */
+        codec_wr(0x0F, 0x80u);
         codec_wr(0x12, 0x00u);
         codec_wr(0x13, 0x00u);
         codec_wr(0x18, 0x00u);
         codec_wr(0x19, 0x00u);
-        /* Drive CS42L58 line-out cleanly (+6 dB = 0x06) and scale via LM48557 gain table! */
-        codec_wr_pair(0x1C, 0x06u, 0x06u);
+        codec_wr_pair(0x1C, 0x00u, 0x00u);
 
-        int idx = 1 + (v255 * 19) / 255;
+        /* Scale cleanly across Apple OSOS speaker gain range (indices 1..18 = 0x90..0xBD) */
+        int idx = 1 + (v255 * 17) / 255;
         if (idx < 1) idx = 1;
-        if (idx > 20) idx = 20;
+        if (idx > 18) idx = 18;
         spk_cmd(0x01); /* operating, unmuted */
         hal_udelay(3000);
         spk_cmd(SPK_GAIN_TABLE[idx]);
@@ -258,23 +281,38 @@ static void dmac0_irq_handler(void)
         DMAC0INTERRCLR = err;
 }
 
-static void dma_start(void)
+static void dma_stop(void)
 {
-    if (g_dma_running) return;
+    if (!g_dma_running) return;
+    /* Disable PL080 Ch 0 and wait for active AHB burst to drain cleanly */
+    DMAC0_CH(DMA_CH, 0x10) &= ~1u;
+    for (int t = 0; t < 20000 && (DMAC0_CH(DMA_CH, 0x10) & (1u << 17)); t++)
+        __asm__ volatile("nop");
+    DMAC0_CH(DMA_CH, 0x10) = 0u;
+    DMAC0INTTCCLR  = (1u << DMA_CH);
+    DMAC0INTERRCLR = (1u << DMA_CH);
+    I2S2_TXCOM = 0u;
+    g_dma_running = 0;
+}
 
-    /* Zero ring buffer to silence before starting */
-    memset(pcm_ring, 0, sizeof(pcm_ring));
+static void dma_start_with_prefill(uint32_t prefilled_chunks)
+{
+    if (g_dma_running) dma_stop();
+
+    /* Clean entire PCM ring to SDRAM before PL080 reads it */
     hal_dcache_clean(pcm_ring, sizeof(pcm_ring));
 
-    /* Build 8 circular PL080 LLI items:
-     * count=CHUNK_SAMPS (2304 <= 4095), SBSize=1 (4), DBSize=1 (4),
-     * SWidth=1 (16-bit), DWidth=1 (16-bit), SI=1, DI=0, I=1 (TC IRQ) */
+    /* Build circular PL080 LLI chain matching Rockbox s5l8702/s5l8720 exact parameters:
+     * count=CHUNK_SAMPS (2304 halfwords = 1152 stereo frames),
+     * SBSize=2 (8), DBSize=1 (4), SWidth=1 (16-bit), DWidth=1 (16-bit),
+     * SI=1, DI=0, PROT=7 (PRIV|BUFF|CACH), I=1 (TC IRQ) */
     uint32_t ctrl = (uint32_t)(CHUNK_SAMPS & 0xFFFu)
-                  | (1u << 12)   /* SBSize = 4 */
+                  | (2u << 12)   /* SBSize = 8 */
                   | (1u << 15)   /* DBSize = 4 */
                   | (1u << 18)   /* SWidth = 16-bit */
                   | (1u << 21)   /* DWidth = 16-bit */
                   | (1u << 26)   /* SI = 1 */
+                  | (7u << 28)   /* PROT = PRIV | BUFF | CACH */
                   | (1u << 31);  /* I = 1 (TC IRQ) */
 
     for (int i = 0; i < RING_CHUNKS; i++) {
@@ -285,8 +323,12 @@ static void dma_start(void)
     }
     hal_dcache_clean(dma_llis, sizeof(dma_llis));
 
-    /* Stop any existing transfer on channel 0 */
-    DMAC0_CH(DMA_CH, 0x10) = 0;
+    /* Ensure DMAC0 global enable is active */
+    hw_clockgate_enable(CG_DMAC0, 1);
+    if ((DMAC0CONFIG & 1u) == 0u)
+        DMAC0CONFIG = 1u;
+
+    DMAC0_CH(DMA_CH, 0x10) = 0u;
     DMAC0INTTCCLR  = (1u << DMA_CH);
     DMAC0INTERRCLR = (1u << DMA_CH);
 
@@ -297,23 +339,12 @@ static void dma_start(void)
     DMAC0_CH(DMA_CH, 0x0C) = dma_llis[0].ctrl;
 
     dma_played_chunks = 0;
-    dma_filled_chunks = RING_CHUNKS; /* prefilled with silence */
+    dma_filled_chunks = prefilled_chunks;
 
-    /* Enable channel 0: E=1, DestPeriph=0 (I2S2 TX on DMAC0 req 0), Flow=1 (M2P), ITC=1 */
+    /* Queue DMA BEFORE starting I2S2 TX (exact Apple OSOS + Rockbox order!) */
     DMAC0_CH(DMA_CH, 0x10) = (1u << 0) | (0u << 6) | (1u << 11) | (1u << 15);
-
-    /* Start I2S2 TX (audio-i2s.md: OR 6 into TXCOM) */
-    I2S2_TXCOM |= 6u;
+    I2S2_TXCOM = 6u;
     g_dma_running = 1;
-}
-
-static void dma_stop(void)
-{
-    if (!g_dma_running) return;
-    I2S2_TXCOM &= ~4u;
-    DMAC0_CH(DMA_CH, 0x10) = 0;
-    DMAC0INTTCCLR = (1u << DMA_CH);
-    g_dma_running = 0;
 }
 
 int hal_audio_init(void)
@@ -334,7 +365,8 @@ int hal_audio_init(void)
     GPIOCMD = GPIO_PIN(12, 1) | 3u;
     GPIOCMD = GPIO_PIN(12, 2) | 3u;
 
-    /* 4. Configure MCLK (CLKCON4 = 0x3C500010, source 0 / div 4) & Codec reset pulse GPIO 14.4 */
+    /* 4. Configure MCLK (6 MHz OSC0/4 + pad drive) & Codec reset pulse GPIO 14.4 */
+    GPIO_MEMCTRL |= 3u;
     CLKCON4 |= (1u << 15);
     CLKCON4 = (CLKCON4 & ~0x7FFFu) | 3u;
     GPIOCMD = GPIO_PIN(14, 4) | 0xEu; /* Reset low */
@@ -344,41 +376,47 @@ int hal_audio_init(void)
     GPIOCMD = GPIO_PIN(14, 4) | 0xFu; /* Reset high */
     hal_udelay(2000);
 
-    /* 5. CS42L58 Mode 1 init (audio-codec.md lines 61-65)
-     *    Enable BOTH HP (0xA0) and Line-Out/Speaker (0x0A) -> 0xAA during Mode 4 ramp! */
+    /* 5. CS42L58 Pre-Init while powered down (exact Apple OSOS + Rockbox cs42l58.c sequence) */
+    g_cur_srate   = 44100;
     g_codec_reg03 = 0xAAu;
-    codec_wr(0x03, 0xAAu);
+    codec_rmw(0x05, 0x1Fu, 0x0Bu); /* 44.1 kHz speed mode BEFORE power-up */
+    codec_wr(0x03, 0xAAu);         /* HP & Line power ready for ramp */
     codec_rmw(0x04, 0x20u, 0x20u); /* Codec serial clock master */
-    codec_rmw(0x04, 0x0Eu, 0x00u);
-    codec_rmw(0x04, 0xC0u, 0x00u);
-    codec_rmw(0x07, 0x1Cu, 0x0Cu);
-    codec_wr(0x0D, 0x00u);         /* PCM ch A = 0 dB unmuted */
-    codec_wr(0x0E, 0x00u);         /* PCM ch B = 0 dB unmuted */
-    codec_rmw(0x0F, 0x80u, 0x80u); /* Analog bypass mute; digital PCM active */
-    codec_wr(0x10, 0x80u);
-    codec_wr(0x11, 0x80u);
-    codec_wr(0x12, 0x00u);         /* Unmute Line/PCM mixer A (DxeCS42L58.pe+0xde8) */
-    codec_wr(0x13, 0x00u);         /* Unmute Line/PCM mixer B */
-    codec_wr(0x18, 0x00u);         /* PCM Line level A = 0 dB */
-    codec_wr(0x19, 0x00u);         /* PCM Line level B = 0 dB */
+    codec_rmw(0x04, 0x0Eu, 0x00u); /* MCLKDIV2=0 (6 MHz), SCLKMCLK=0 */
+    codec_rmw(0x04, 0xC0u, 0x00u); /* Standard I2S format */
+    codec_rmw(0x04, 0x01u, 0x00u); /* Clear MCLK disable */
+    codec_rmw(0x07, 0x1Cu, 0x0Cu); /* ANLGZC | DIGSFT */
+    codec_wr(0x0F, 0x80u);         /* PDN_DSP=1, MSTAMUTE=0, MSTBMUTE=0 */
+    codec_wr_pair(0x1A, 0xC4u, 0xC4u); /* HP muted -60 dB */
+    codec_wr_pair(0x1C, 0xC4u, 0xC4u); /* Line muted -60 dB */
 
-    /* 6. I2S2 controller setup (audio-i2s.md) */
-    I2S2_CLKCON = 1u;
-    I2S2_TXCON  = 0x03100099u; /* Codec mode 1 */
-    I2S2_RXCON  = 0x00001000u;
-    audio_set_samplerate(44100);
+    /* 6. I2S2 controller setup (clean FIFO reset, 44.1 kHz div=136) */
+    i2s2_reset_tx_fifo(136u);
 
-    /* 7. CS42L58 Mode 4 power-up ramp (audio-codec.md lines 67-69) */
-    codec_rmw(0x04, 0x01u, 0x00u);        /* Clear MCLK disable */
-    codec_wr_pair(0x1A, 0xC4u, 0xC4u);    /* HP muted -60 dB */
-    codec_wr_pair(0x1C, 0xC4u, 0xC4u);    /* Line muted -60 dB */
+    /* 7. CS42L58 Mode 4 power-up ramp + Post-Init DAC playback route (Rockbox cs42l58.c!) */
     codec_rmw(0x07, 0x10u, 0x10u);        /* Ramp bit on */
-    codec_wr(0x02, 0xEEu);                /* Bit 0 clear = power up DAC/playback, inputs off */
-    codec_wr_pair(0x1A, 0x44u, 0x44u);    /* Unmute at -60 dB */
+    codec_rmw(0x02, 0x01u, 0x00u);        /* Clear PDN_CODEC to power up DAC */
+    codec_wr_pair(0x1A, 0x44u, 0x44u);    /* Soft-ramp at -60 dB */
     codec_wr_pair(0x1C, 0x44u, 0x44u);
     hal_udelay(240000);                   /* 240 ms pop-free ramp */
     codec_rmw(0x07, 0x10u, 0x00u);        /* Ramp bit off */
     codec_rmw(0x05, 0xC0u, 0xC0u);        /* Set upper rate bits */
+
+    /* Post-Init playback route: ADCs off, DAC -> HP & Line, Class H signal-adaptive, analog muted */
+    codec_rmw(0x02, 0xEEu, 0xCEu);        /* Power down ADCs, keep DAC powered */
+    codec_wr(0x06, 0x30u);                /* Class H ADPTPWR_SIGNAL (zero rail-switch buzz) */
+    codec_wr(0x0B, 0x3Du);                /* OSOS default PGA A */
+    codec_wr(0x0C, 0x3Du);                /* OSOS default PGA B */
+    codec_rmw(0x08, 0x0Fu, 0x00u);        /* CRITICAL: ALHMUX routes DAC -> HP & Line-Out! */
+    codec_wr(0x10, 0x80u);                /* Mute analog mixer A */
+    codec_wr(0x11, 0x80u);                /* Mute analog mixer B */
+    codec_wr(0x0F, 0x80u);                /* PCM playback unmuted, DSP bypassed */
+    codec_wr(0x12, 0x00u);                /* PCM mixer A = 0 dB unmuted */
+    codec_wr(0x13, 0x00u);                /* PCM mixer B = 0 dB unmuted */
+    codec_wr(0x18, 0x00u);                /* Master vol A = 0 dB */
+    codec_wr(0x19, 0x00u);                /* Master vol B = 0 dB */
+    codec_wr_pair(0x1A, 0xC4u, 0xC4u);    /* Stay muted until playback starts (zero idle hiss!) */
+    codec_wr_pair(0x1C, 0xC4u, 0xC4u);
 
     /* 8. DMAC0 global enable + VIC 16 IRQ */
     DMAC0CONFIG = 1u;
@@ -570,6 +608,8 @@ static void update_spectrum(const int16_t *pcm, int samps)
     }
 }
 
+static int decode_one_chunk_raw(int16_t *dst, int *out_srate);
+
 int hal_audio_play_file(const char *path, uint32_t file_size)
 {
     hal_audio_stop();
@@ -581,19 +621,36 @@ int hal_audio_play_file(const char *path, uint32_t file_size)
     if (audio_codec_open(path, file_size, &srate) != 0)
         return -2;
 
-    if (srate > 0 && srate != g_cur_srate)
-        audio_set_samplerate(srate);
-
     mp3_ended        = 0;
     mp3_paused       = 0;
     mp3_playing      = 1;
     g_audio_idle_off = 0;
+    eq_lp_l = eq_lp_r = eq_hp_l = eq_hp_r = 0;
     memset(g_spectrum, 0, sizeof(g_spectrum));
+    memset(pcm_ring, 0, sizeof(pcm_ring));
 
-    /* Pre-start DMA with silence, then immediately fill ring via service */
-    dma_start();
+    /* Decode the first 10 chunks (~260 ms of real PCM) BEFORE starting I2S2/DMA!
+     * This both learns the 100% exact sample rate (e.g. 48000 Hz!) BEFORE touching MCLK
+     * AND guarantees zero initial underrun while album art loads! */
+    uint32_t prefill = 0;
+    for (int i = 0; i < RING_CHUNKS - 2; i++) {
+        int cur_sr = srate;
+        if (!decode_one_chunk_raw(pcm_ring[i], &cur_sr))
+            break;
+        if (cur_sr > 0) srate = cur_sr;
+        prefill++;
+    }
+    if (prefill == 0) {
+        hal_audio_stop();
+        return -3;
+    }
+
+    /* Reset I2S2 TX FIFO cleanly & lock CS42L58 sample rate WHILE DMA IS STOPPED! */
+    audio_set_samplerate(srate);
+
+    /* Start DMA on the prefilled real PCM, then unmute outputs pop-free! */
+    dma_start_with_prefill(prefill);
     audio_apply_volume_and_route();
-    hal_audio_service();
     return 0;
 }
 
@@ -601,15 +658,19 @@ void hal_audio_pause(int paused)
 {
     mp3_paused = paused ? 1 : 0;
     if (mp3_paused) {
+        audio_apply_volume_and_route();
         memset(pcm_ring, 0, sizeof(pcm_ring));
         hal_dcache_clean(pcm_ring, sizeof(pcm_ring));
         memset(g_spectrum, 0, sizeof(g_spectrum));
     } else if (g_dma_running) {
         g_audio_idle_off = 0;
-        /* Snap write cursor to DMA cursor so resume starts immediately without lag */
-        dma_filled_chunks = dma_played_chunks;
+        /* Always stay >= 2 chunks ahead of live hardware DMA slot so we never tear it! */
+        dma_filled_chunks = dma_played_chunks + 2u;
+        hal_audio_service();
+        audio_apply_volume_and_route();
+    } else {
+        audio_apply_volume_and_route();
     }
-    audio_apply_volume_and_route();
 }
 
 void hal_audio_stop(void)
@@ -617,10 +678,10 @@ void hal_audio_stop(void)
     mp3_playing = 0;
     mp3_paused  = 0;
     mp3_ended   = 0;
+    audio_apply_volume_and_route(); /* Mute outputs BEFORE stopping I2S2 clock! */
     dma_stop();
     audio_codec_close();
     memset(g_spectrum, 0, sizeof(g_spectrum));
-    audio_apply_volume_and_route();
 }
 
 int hal_audio_is_playing(void)  { return mp3_playing && !mp3_paused; }
@@ -628,14 +689,14 @@ int hal_audio_is_paused(void)   { return mp3_playing && mp3_paused; }
 int hal_audio_track_ended(void) { return mp3_ended; }
 
 /* Fill one 2304-halfword DMA chunk with decoded stereo PCM from active codec */
-static int decode_one_chunk(int16_t *dst)
+static int decode_one_chunk_raw(int16_t *dst, int *out_srate)
 {
     if (!mp3_playing || mp3_paused) {
         memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
         return 0;
     }
 
-    int srate = g_cur_srate;
+    int srate = out_srate ? *out_srate : g_cur_srate;
     int ok = audio_codec_decode_chunk(dst, &srate);
     if (!ok) {
         mp3_playing = 0;
@@ -643,8 +704,7 @@ static int decode_one_chunk(int16_t *dst)
         memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
         return 0;
     }
-    if (srate > 0 && srate != g_cur_srate)
-        audio_set_samplerate(srate);
+    if (out_srate && srate > 0) *out_srate = srate;
 
     apply_dsp_eq(dst, CHUNK_SAMPS);
     update_spectrum(dst, CHUNK_SAMPS);
@@ -665,19 +725,44 @@ void hal_audio_service(void)
     }
     if (!g_dma_running) return;
 
-    /* Catch up if DMA ran ahead (never block) */
+    /* SIGNED ring distance check — fixes unsigned underflow stall & prevents CPU
+     * from EVER overwriting the live slot currently being read by PL080 DMA! */
     uint32_t played = dma_played_chunks;
-    if ((int32_t)(played - dma_filled_chunks) > RING_CHUNKS)
-        dma_filled_chunks = played;
+    int32_t ahead = (int32_t)(dma_filled_chunks - played);
+    if (ahead <= 1) {
+        dma_filled_chunks = played + 2u;
+        ahead = 2;
+    }
 
-    /* Keep up to RING_CHUNKS - 1 chunks decoded ahead of hardware DMA pointer */
-    int budget = 4;
-    while (budget-- > 0 && (dma_filled_chunks - played) < (RING_CHUNKS - 1)) {
+    /* Keep up to RING_CHUNKS - 2 chunks (~260 ms) decoded ahead of hardware DMA */
+    int budget = 6;
+    while (budget-- > 0 && ahead < (RING_CHUNKS - 2)) {
         uint32_t slot = dma_filled_chunks % RING_CHUNKS;
-        decode_one_chunk(pcm_ring[slot]);
+        int sr = g_cur_srate;
+        decode_one_chunk_raw(pcm_ring[slot], &sr);
         hal_dcache_clean(pcm_ring[slot], CHUNK_SAMPS * sizeof(int16_t));
         dma_filled_chunks++;
+
+        /* If codec ever changed rate mid-track, cleanly reset I2S2 & resync from slot 0 */
+        if (sr > 0 && sr != g_cur_srate) {
+            dma_stop();
+            if (slot != 0) memcpy(pcm_ring[0], pcm_ring[slot], CHUNK_SAMPS * sizeof(int16_t));
+            uint32_t pf = 1;
+            for (int k = 1; k < 6; k++) {
+                int s2 = sr;
+                if (!decode_one_chunk_raw(pcm_ring[k], &s2)) break;
+                pf++;
+            }
+            audio_set_samplerate(sr);
+            dma_start_with_prefill(pf);
+            break;
+        }
         played = dma_played_chunks;
+        ahead = (int32_t)(dma_filled_chunks - played);
+        if (ahead <= 1) {
+            dma_filled_chunks = played + 2u;
+            ahead = 2;
+        }
     }
 }
 
