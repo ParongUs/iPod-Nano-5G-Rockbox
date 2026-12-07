@@ -31,7 +31,8 @@ static inline int isqrt32(uint32_t v)
 
 void gfx_set_classic_theme(int mode, int hi_idx)
 {
-    if (mode == THEME_OLED_BLACK) {
+    switch (mode % THEME_MODE_COUNT) {
+    case THEME_OLED_BLACK:
         g_theme.bg        = rgb565(0, 0, 0);
         g_theme.split_top = rgb565(18, 20, 28);
         g_theme.split_bot = rgb565(0, 0, 0);
@@ -45,7 +46,8 @@ void gfx_set_classic_theme(int mode, int hi_idx)
         g_theme.text_dim  = rgb565(146, 154, 172);
         g_theme.row_line  = rgb565(20, 24, 30);
         g_theme.is_light  = 0;
-    } else if (mode == THEME_LIGHT_ORIG) {
+        break;
+    case THEME_LIGHT_ORIG:
         /* 1-to-1 Factory 2009 White Apple iPod Nano 5G */
         g_theme.bg        = rgb565(255, 255, 255);
         g_theme.split_top = rgb565(168, 182, 200);
@@ -60,8 +62,104 @@ void gfx_set_classic_theme(int mode, int hi_idx)
         g_theme.text_dim  = rgb565(98, 106, 120);
         g_theme.row_line  = rgb565(234, 237, 242);
         g_theme.is_light  = 1;
-    } else {
-        /* THEME_DARK_SLATE — Rich 2009 Apple Snow Leopard / Nano Dark Titanium! */
+        break;
+    case THEME_MIDNIGHT_NAVY:
+        /* Deep Midnight Sapphire Blue */
+        g_theme.bg        = rgb565(8, 17, 34);
+        g_theme.split_top = rgb565(20, 44, 82);
+        g_theme.split_bot = rgb565(5, 11, 24);
+        g_theme.split_div = rgb565(34, 62, 104);
+        g_theme.bar_top   = rgb565(36, 66, 112);
+        g_theme.bar_mid   = rgb565(18, 38, 72);
+        g_theme.bar_bot   = rgb565(10, 22, 46);
+        g_theme.bar_line  = rgb565(52, 86, 138);
+        g_theme.bar_text  = rgb565(236, 246, 255);
+        g_theme.text      = rgb565(230, 242, 255);
+        g_theme.text_dim  = rgb565(136, 168, 208);
+        g_theme.row_line  = rgb565(18, 34, 62);
+        g_theme.is_light  = 0;
+        break;
+    case THEME_EMERALD_PRO:
+        /* Dark Studio Forest Emerald */
+        g_theme.bg        = rgb565(7, 22, 18);
+        g_theme.split_top = rgb565(18, 56, 46);
+        g_theme.split_bot = rgb565(4, 14, 11);
+        g_theme.split_div = rgb565(30, 74, 62);
+        g_theme.bar_top   = rgb565(32, 78, 66);
+        g_theme.bar_mid   = rgb565(16, 46, 38);
+        g_theme.bar_bot   = rgb565(8, 28, 23);
+        g_theme.bar_line  = rgb565(48, 102, 88);
+        g_theme.bar_text  = rgb565(234, 252, 246);
+        g_theme.text      = rgb565(228, 250, 242);
+        g_theme.text_dim  = rgb565(126, 180, 164);
+        g_theme.row_line  = rgb565(16, 42, 35);
+        g_theme.is_light  = 0;
+        break;
+    case THEME_CRIMSON_DARK:
+        /* Anodized (PRODUCT)RED Dark Burgundy */
+        g_theme.bg        = rgb565(24, 8, 12);
+        g_theme.split_top = rgb565(68, 18, 28);
+        g_theme.split_bot = rgb565(14, 4, 7);
+        g_theme.split_div = rgb565(92, 30, 42);
+        g_theme.bar_top   = rgb565(98, 28, 42);
+        g_theme.bar_mid   = rgb565(58, 14, 24);
+        g_theme.bar_bot   = rgb565(34, 8, 14);
+        g_theme.bar_line  = rgb565(128, 44, 60);
+        g_theme.bar_text  = rgb565(255, 240, 244);
+        g_theme.text      = rgb565(252, 236, 240);
+        g_theme.text_dim  = rgb565(204, 140, 154);
+        g_theme.row_line  = rgb565(46, 16, 22);
+        g_theme.is_light  = 0;
+        break;
+    case THEME_RETRO_AMBER:
+        /* Vintage Hi-Fi / Warm Amber Phosphor Studio */
+        g_theme.bg        = rgb565(20, 14, 6);
+        g_theme.split_top = rgb565(58, 40, 14);
+        g_theme.split_bot = rgb565(12, 8, 3);
+        g_theme.split_div = rgb565(84, 58, 22);
+        g_theme.bar_top   = rgb565(82, 56, 20);
+        g_theme.bar_mid   = rgb565(48, 32, 10);
+        g_theme.bar_bot   = rgb565(28, 18, 5);
+        g_theme.bar_line  = rgb565(112, 78, 30);
+        g_theme.bar_text  = rgb565(255, 214, 120);
+        g_theme.text      = rgb565(255, 206, 106);
+        g_theme.text_dim  = rgb565(188, 142, 68);
+        g_theme.row_line  = rgb565(42, 28, 10);
+        g_theme.is_light  = 0;
+        break;
+    case THEME_CYBER_VIOLET:
+        /* Midnight Ultraviolet / Amethyst */
+        g_theme.bg        = rgb565(17, 10, 30);
+        g_theme.split_top = rgb565(48, 26, 84);
+        g_theme.split_bot = rgb565(10, 6, 18);
+        g_theme.split_div = rgb565(70, 42, 114);
+        g_theme.bar_top   = rgb565(72, 42, 118);
+        g_theme.bar_mid   = rgb565(40, 22, 70);
+        g_theme.bar_bot   = rgb565(22, 12, 40);
+        g_theme.bar_line  = rgb565(98, 62, 152);
+        g_theme.bar_text  = rgb565(246, 238, 255);
+        g_theme.text      = rgb565(242, 232, 255);
+        g_theme.text_dim  = rgb565(174, 148, 212);
+        g_theme.row_line  = rgb565(34, 20, 58);
+        g_theme.is_light  = 0;
+        break;
+    case THEME_WARM_PAPER:
+        /* Soft Vintage Champagne / Cream Light Theme */
+        g_theme.bg        = rgb565(247, 241, 229);
+        g_theme.split_top = rgb565(202, 188, 166);
+        g_theme.split_bot = rgb565(96, 84, 68);
+        g_theme.split_div = rgb565(192, 178, 158);
+        g_theme.bar_top   = rgb565(244, 236, 220);
+        g_theme.bar_mid   = rgb565(220, 208, 188);
+        g_theme.bar_bot   = rgb565(198, 184, 162);
+        g_theme.bar_line  = rgb565(156, 142, 122);
+        g_theme.bar_text  = rgb565(38, 30, 22);
+        g_theme.text      = rgb565(34, 26, 18);
+        g_theme.text_dim  = rgb565(118, 102, 84);
+        g_theme.row_line  = rgb565(226, 218, 202);
+        g_theme.is_light  = 1;
+        break;
+    default: /* THEME_DARK_SLATE — Default 2009 Apple Classic Dark Titanium! */
         g_theme.bg        = rgb565(14, 16, 22);
         g_theme.split_top = rgb565(34, 40, 54);
         g_theme.split_bot = rgb565(8, 10, 15);
@@ -75,6 +173,7 @@ void gfx_set_classic_theme(int mode, int hi_idx)
         g_theme.text_dim  = rgb565(150, 160, 178);
         g_theme.row_line  = rgb565(26, 30, 40);
         g_theme.is_light  = 0;
+        break;
     }
 
     /* Authentic 2009 Apple Glossy Aqua / Metallic Selection Bar */
@@ -106,6 +205,20 @@ void gfx_set_classic_theme(int mode, int hi_idx)
         g_theme.hi_bot  = rgb565(166, 82, 6);
         g_theme.hi_edge = rgb565(255, 206, 112);
         g_theme.accent  = rgb565(250, 172, 50);
+        break;
+    case HI_VIOLET:
+        g_theme.hi_top  = rgb565(168, 96, 255);
+        g_theme.hi_mid  = rgb565(118, 48, 216);
+        g_theme.hi_bot  = rgb565(80, 26, 162);
+        g_theme.hi_edge = rgb565(208, 156, 255);
+        g_theme.accent  = rgb565(174, 106, 255);
+        break;
+    case HI_ROSE_GOLD:
+        g_theme.hi_top  = rgb565(232, 146, 154);
+        g_theme.hi_mid  = rgb565(184, 96, 106);
+        g_theme.hi_bot  = rgb565(136, 62, 72);
+        g_theme.hi_edge = rgb565(250, 188, 194);
+        g_theme.accent  = rgb565(234, 148, 158);
         break;
     default: /* HI_APPLE_BLUE — Exact 2009 iPod Nano 5G Aqua Gloss Blue */
         g_theme.hi_top  = rgb565(78, 184, 255);

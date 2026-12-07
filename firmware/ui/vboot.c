@@ -9,9 +9,9 @@
  *  Hold Select (Center button) during boot to freeze & inspect the full log!
  * ============================================================================ */
 
-#define VB_MAX_LINES 25
+#define VB_MAX_LINES 30
 #define VB_LINE_LEN  44
-#define VB_TOP_Y     34
+#define VB_TOP_Y     4
 #define VB_LINE_H    12
 
 typedef struct {
@@ -74,14 +74,9 @@ static uint16_t vb_level_col(int level)
 
 static void vboot_redraw(void)
 {
+    /* Pure raw verbose kernel log ONLY — zero header banner, zero progress bar, zero footer! */
     gfx_fill_rect(0, 0, LCD_W, LCD_H, 0x0000);
 
-    /* Crisp Darwin-style kernel header */
-    gfx_draw_text(&font_ui_sm_bold, 6, 4, "Dark Classic OS v5 (S5L8730)", rgb565(245, 248, 255), 255);
-    gfx_draw_text(&font_micro, 6, 19, "ARM1176JZ-S 275MHz • 64MB • -v", rgb565(96, 194, 255), 255);
-    gfx_fill_rect(0, 31, LCD_W, 1, rgb565(42, 50, 66));
-
-    /* Terminal log stream */
     for (int i = 0; i < g_vb_count; i++) {
         int y = VB_TOP_Y + i * VB_LINE_H;
         char ts[10];
@@ -89,16 +84,6 @@ static void vboot_redraw(void)
         gfx_draw_text(&font_micro, 4, y, ts, rgb565(102, 114, 132), 255);
         gfx_draw_text_clipped(&font_micro, 44, y, LCD_W - 48, g_vb_lines[i].text, g_vb_lines[i].col, 255);
     }
-
-    /* Footer progress bar + hold-Select hint */
-    gfx_fill_rect(0, LCD_H - 28, LCD_W, 1, rgb565(34, 40, 52));
-    gfx_fill_rect(6, LCD_H - 22, LCD_W - 12, 6, rgb565(22, 26, 36));
-    int pw = ((LCD_W - 12) * g_vb_pct) / 100;
-    if (pw > LCD_W - 12) pw = LCD_W - 12;
-    if (pw > 0)
-        gfx_fill_rect(6, LCD_H - 22, pw, 6, rgb565(74, 224, 118));
-    gfx_draw_text_centered(&font_micro, LCD_W / 2, LCD_H - 13,
-                           "Select basili tut: logu duraklat", rgb565(126, 138, 158), 235);
 
     hal_lcd_present();
 }
@@ -205,6 +190,7 @@ void vboot_render_sim_demo(void)
         { 408, VBOOT_OK,   "cfg",   "/.rockbox/dark_classic.cfg v2" },
         { 420, VBOOT_OK,   "dvfs",  "Dengeli: 275/137/68MHz + WFI" },
         { 442, VBOOT_OK,   "audio", "CS42L58 + LM48557 B1 HP:0" },
+        { 455, VBOOT_OK,   "codec", "MP3 OPUS FLAC OGG M4A WAV" },
         { 510, VBOOT_INFO, "music", "6 tracks, 6 artists, 1 wp" },
         { 545, VBOOT_INFO, "games", "4 iPod + 2 .ipg + 2 GBA + 2 GB" },
         { 560, VBOOT_INFO, "ai",    "SmolLM2-135M arena 59.75MB" },

@@ -6,25 +6,28 @@
 
 An open-source, bare-metal **2009 Apple Classic Dark OS** for the **iPod Nano 5th Generation (S5L8730, ARM1176JZ-S @ 274.67 MHz, 64 MiB SDRAM)** paired with a **cross-platform One-Click Jailbreak & Installer app** for **Windows, macOS, and Linux**.
 
-The **default theme** is authentic **2009 Apple Classic Dark** (brushed metallic dark titanium topbar, glossy aqua/graphite/crimson/emerald/amber highlight bars, 3D glass reflections, and smooth horizontal menu slide transitions) — with a 1-to-1 Classic Light toggle built right into Settings.
+The **default theme** is authentic **2009 Apple Classic Dark** (brushed metallic dark titanium topbar, glossy Aqua Blue selection bar, 3D glass reflections, and smooth horizontal menu slide transitions) — plus **9 selectable themes** (`Dark`, `Jet Black`, `Classic Light`, `Midnight Navy`, `Emerald Pro`, `Product RED`, `Retro Amber`, `Ultraviolet`, `Warm Paper`) and **7 highlight accents** built right into Settings!
 
 ---
 
 ## Features / Özellikler
 
-- **Authentic 2009 Classic Dark UI (Default Theme)**
-  - Smooth quadratic ease-out horizontal slide transitions between menus (push/pop)
+- **Authentic 2009 Classic Dark UI (Default Theme) + 9 Themes & 7 Accents**
+  - Smooth quadratic ease-out horizontal slide transitions between menus (push/pop), 3D rotation & landscape track transitions
+  - **9 Handcrafted Themes** (`Dark` [Default], `Jet Black`, `Classic Light`, `Midnight Navy`, `Emerald Pro`, `Product RED`, `Retro Amber`, `Ultraviolet`, `Warm Paper`) × **7 Glossy Highlight Colors** (63 combinations!)
+  - **Raw-Log Verbose Boot** (`-v` live kernel/hardware bring-up stream on pure black, toggleable in Settings)
+  - **S5L8730 Hardware Battery Optimization**: ARM1176 `WFI` sleep + Timer 5 VIC IRQ 7 + dynamic `CLKCON0`/PMU DVFS (`275 / 137 / 68 MHz`) + peripheral power-down
   - Live adjustable **Font Size** (Small / Normal / Large) & **Weight** (Thin / Bold), full Turkish & English UTF-8 support
-  - **Persistent Settings on NAND (`/.rockbox/dark_classic.cfg`)** — theme, accent color, font, language, audio output, brightness, EQ, and rotation persist across every reboot & power-off
-  - Topbar live **Battery Percentage (`%`)** using the exact 15-point Li-Ion voltage curve
-  - Physical **Hold Switch** sleep/instant-wake
-- **Music, Album Art, Cover Flow & Built-in Speaker**
-  - Fixed-point Helix MP3 playback with pause/resume, smooth marquee for long titles, 4-band EQ, and real-time **JPEG/BMP ID3v2 (`APIC`/`PIC`) & folder (`cover.jpg`) Album Art**
-  - Auto **Headphone / Built-in Piezo Speaker (`LM48557` + `CD3282`)** switching
-  - **3D Widescreen Cover Flow** & **Widescreen Now Playing (`376×240`)** via hardware 3-axis accelerometer
-- **Hardware Camera (Photo & Video)**
-  - Real `OV7692/OV7739` MIPI camera viewfinder (properly upright 90° CW corrected!), 1×/1.5×/2× zoom, 6 live effects, Photo capture, and Motion Video recording & playback
-- **Game Boy Advance (`.gba`), Game Boy (`.gb`) & Widescreen Arcade Games**
+  - **Persistent Settings on NAND (`/.rockbox/dark_classic.cfg`)** — theme, accent color, font, language, audio output, brightness, EQ, verbose boot, power profile, and rotation persist across every reboot & power-off
+  - Topbar live **Battery Percentage (`%`)** using the exact 15-point Li-Ion voltage curve & physical **Hold Switch** lock/sleep
+- **Multi-Format Music Engine (`MP3` → `OPUS`), Direct File Browser Playback & Cover Flow**
+  - **100% Bare-Metal Fixed-Point Codecs:** **`.mp3`** (Helix), **`.opus`** (official Xiph `libopus 1.4`), **`.flac`** (`dr_flac` integer lossless + auto >48 kHz Hi-Res decimation), **`.ogg`** (Xiph `Tremor` Vorbis + Opus-in-Ogg auto-detect), **`.m4a`/`.mp4`** (streaming ISO BMFF + Helix AAC-LC), **`.aac`** (ADTS Helix), **`.wav`** (PCM 8/16/24/32-bit, `WAVE_FORMAT_EXTENSIBLE`, Float32, IMA-ADPCM), and **`.aif`/`.aiff`**!
+  - **Direct File Browser (`Dosyalar`) Playback:** Open any folder on the iPod and click any audio file to play it immediately (automatically queues all songs in that folder for Next/Prev!) — also launches `.gba`, `.gb`, and `.bmp` files directly!
+  - Live codec badge (`OPUS • Normal`), smooth marquee for long titles, 4-band EQ, real-time **JPEG/BMP ID3v2 (`APIC`/`PIC`) & folder (`cover.jpg`) Album Art**, auto **Headphone / Built-in Speaker (`LM48557` + `CS42L58` + `CD3282`)** switching, and **3D Widescreen Cover Flow**
+- **Hardware Camera (Photo & Native 240×300 HD Video @ ~25 FPS)**
+  - Real `OV7692/OV7739` MIPI camera viewfinder (cache-tiled 90° CW corrected + PL080 LCD DMA anti-tear!), 1×/1.5×/2× zoom, 6 live effects, Photo capture, and smooth native `240×300` HD Video recording & playback in the shared SDRAM arena
+- **Original Apple iPod Games, Game Boy Advance (`.gba`), Game Boy (`.gb`) & Widescreen Arcade**
+  - **Original iPod Click Wheel Games**: Native `Vortex 360°`, `Klondike Solitaire`, real accelerometer `Maze`, and `Music Quiz` + live `.ipg` / `iPod_Control/Games_RO` (`manifest.plist` / `EAPP` / FairPlay) bundle scanner!
   - Built-in **ARM7TDMI GBA Emulator** (Modes 0–5, OAM sprites, DMA, Timers, HLE BIOS — no BIOS ROM required, SRAM `.sav` support, native `240×160` Portrait & crisp **`360×240` Widescreen Landscape**, plus built-in interactive ARM7 demo!)
   - Built-in **Peanut-GB Game Boy Emulator** (`.gb` ROMs in `/Games/` + built-in demo)
   - **3 Arcade Games (`Brickout Pro`, `Tetrix`, `Starwing`)** playable in **BOTH Portrait and 376×240 Widescreen Landscape**!

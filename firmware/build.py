@@ -148,6 +148,11 @@ def build_arm_firmware():
         f"-I{BASE / 'gen'}",
         f"-I{BASE / 'hal'}",
         f"-I{HELIX_DIR}",
+        f"-I{THIRD_PARTY / 'dr_flac'}",
+        f"-I{THIRD_PARTY / 'ogg'}",
+        f"-I{THIRD_PARTY / 'tremor'}",
+        f"-I{THIRD_PARTY / 'opus' / 'include'}",
+        f"-I{THIRD_PARTY / 'helix_aac'}",
     ]
 
     RB_INCS = [
@@ -176,8 +181,9 @@ def build_arm_firmware():
         (BASE / "hal" / "hal_lcd.c",     "hal_lcd.o"),
         (BASE / "hal" / "hal_i2c_pmu.c", "hal_i2c_pmu.o"),
         (BASE / "hal" / "hal_wheel.c",   "hal_wheel.o"),
-        (BASE / "hal" / "hal_audio.c",   "hal_audio.o"),
-        (BASE / "hal" / "hal_camera.c",  "hal_camera.o"),
+        (BASE / "hal" / "hal_audio.c",    "hal_audio.o"),
+        (BASE / "hal" / "audio_codecs.c", "audio_codecs.o"),
+        (BASE / "hal" / "hal_camera.c",   "hal_camera.o"),
         (BASE / "usb" / "hal_usb_msc.c", "hal_usb_msc.o"),
         (BASE / "ui"  / "gfx.c",         "gfx.o"),
         (BASE / "ui"  / "album_art.c",   "album_art.o"),
@@ -209,6 +215,79 @@ def build_arm_firmware():
         "polyphase.c", "scalfact.c", "stproc.c", "subband.c", "trigtabs.c",
     ]:
         compile_c(HELIX_DIR / fn, "hx_" + fn.replace(".c", ".o"), HELIX_FLAGS)
+
+    # Multi-format fixed-point audio codecs: Ogg, Tremor (Vorbis), Helix AAC, libopus 1.4
+    CODEC_BASE = [
+        "-std=gnu11", "-O2", "-mcpu=arm1176jz-s", "-marm", "-mthumb-interwork",
+        "-mfloat-abi=soft", "-ffreestanding", "-fno-pie", "-fno-common",
+        "-fno-stack-protector", "-ffunction-sections", "-fdata-sections", "-w",
+    ]
+
+    OGG_DIR = THIRD_PARTY / "ogg"
+    OGG_FLAGS = CODEC_BASE + [f"-I{OGG_DIR}"]
+    for fn in ["bitwise.c", "framing.c"]:
+        compile_c(OGG_DIR / fn, "ogg_" + fn.replace(".c", ".o"), OGG_FLAGS)
+
+    TREMOR_DIR = THIRD_PARTY / "tremor"
+    TREMOR_FLAGS = CODEC_BASE + [f"-I{OGG_DIR}", f"-I{TREMOR_DIR}"]
+    for fn in [
+        "block.c", "codebook.c", "floor0.c", "floor1.c", "info.c",
+        "mapping0.c", "mdct.c", "registry.c", "res012.c", "sharedbook.c",
+        "synthesis.c", "vorbisfile.c", "window.c",
+    ]:
+        compile_c(TREMOR_DIR / fn, "trm_" + fn.replace(".c", ".o"), TREMOR_FLAGS)
+
+    AAC_DIR = THIRD_PARTY / "helix_aac"
+    AAC_FLAGS = CODEC_BASE + [f"-I{AAC_DIR}"]
+    for fn in [
+        "aacdec.c", "aactabs.c", "bitstream.c", "buffers.c", "dct4.c",
+        "decelmnt.c", "dequant.c", "fft.c", "filefmt.c", "huffman.c",
+        "hufftabs.c", "imdct.c", "noiseless.c", "pns.c", "stproc.c",
+        "tns.c", "trigtabs.c",
+    ]:
+        compile_c(AAC_DIR / fn, "aac_" + fn.replace(".c", ".o"), AAC_FLAGS)
+
+    OPUS_DIR = THIRD_PARTY / "opus"
+    OPUS_FLAGS = CODEC_BASE + [
+        "-DHAVE_CONFIG_H", "-DOPUS_BUILD", "-DFIXED_POINT",
+        "-DDISABLE_FLOAT_API", "-DUSE_ALLOCA",
+        f"-I{OPUS_DIR}",
+        f"-I{OPUS_DIR / 'include'}",
+        f"-I{OPUS_DIR / 'celt'}",
+        f"-I{OPUS_DIR / 'silk'}",
+        f"-I{OPUS_DIR / 'silk' / 'fixed'}",
+    ]
+    OPUS_SRCS = [
+        "src/opus.c", "src/opus_decoder.c",
+        "celt/bands.c", "celt/celt.c", "celt/celt_decoder.c", "celt/celt_lpc.c",
+        "celt/cwrs.c", "celt/entcode.c", "celt/entdec.c", "celt/entenc.c", "celt/kiss_fft.c",
+        "celt/laplace.c", "celt/mathops.c", "celt/mdct.c", "celt/modes.c",
+        "celt/pitch.c", "celt/quant_bands.c", "celt/rate.c", "celt/vq.c",
+        "silk/A2NLSF.c", "silk/biquad_alt.c", "silk/bwexpander.c", "silk/bwexpander_32.c",
+        "silk/check_control_input.c", "silk/CNG.c", "silk/code_signs.c",
+        "silk/control_audio_bandwidth.c", "silk/control_codec.c",
+        "silk/dec_API.c", "silk/decode_core.c", "silk/decode_frame.c",
+        "silk/decode_indices.c", "silk/decode_parameters.c", "silk/decode_pitch.c",
+        "silk/decode_pulses.c", "silk/decoder_set_fs.c", "silk/gain_quant.c",
+        "silk/init_decoder.c", "silk/inner_prod_aligned.c", "silk/interpolate.c",
+        "silk/lin2log.c", "silk/log2lin.c", "silk/LPC_analysis_filter.c",
+        "silk/LPC_fit.c", "silk/LPC_inv_pred_gain.c", "silk/NLSF2A.c",
+        "silk/NLSF_decode.c", "silk/NLSF_stabilize.c", "silk/NLSF_unpack.c",
+        "silk/NLSF_VQ.c", "silk/pitch_est_tables.c", "silk/PLC.c", "silk/resampler.c",
+        "silk/resampler_down2.c", "silk/resampler_down2_3.c", "silk/resampler_private_AR2.c",
+        "silk/resampler_private_down_FIR.c", "silk/resampler_private_IIR_FIR.c",
+        "silk/resampler_private_up2_HQ.c", "silk/resampler_rom.c",
+        "silk/shell_coder.c", "silk/sigm_Q15.c", "silk/sort.c",
+        "silk/stereo_decode_pred.c", "silk/stereo_MS_to_LR.c", "silk/sum_sqr_shift.c",
+        "silk/table_LSF_cos.c", "silk/tables_gain.c", "silk/tables_LTP.c",
+        "silk/tables_NLSF_CB_NB_MB.c", "silk/tables_NLSF_CB_WB.c",
+        "silk/tables_other.c", "silk/tables_pitch_lag.c", "silk/tables_pulses_per_block.c",
+        "silk/fixed/vector_ops_FIX.c",
+    ]
+    for rel in OPUS_SRCS:
+        src = OPUS_DIR.joinpath(*rel.split("/"))
+        oname = "op_" + rel.replace("/", "_").replace(".c", ".o")
+        compile_c(src, oname, OPUS_FLAGS)
 
     SHIM_FLAGS = [
         "-std=gnu11", "-Os", "-mcpu=arm1176jz-s", "-marm", "-mthumb-interwork",

@@ -112,6 +112,15 @@ static void copy_trunc(char *dst, const char *src, size_t max_len)
     dst[i] = 0;
 }
 
+static int is_audio_ext(const char *name)
+{
+    return ends_with_ci(name, ".mp3")  || ends_with_ci(name, ".wav")  ||
+           ends_with_ci(name, ".aif")  || ends_with_ci(name, ".aiff") ||
+           ends_with_ci(name, ".flac") || ends_with_ci(name, ".ogg")  ||
+           ends_with_ci(name, ".opus") || ends_with_ci(name, ".m4a")  ||
+           ends_with_ci(name, ".aac")  || ends_with_ci(name, ".mp4");
+}
+
 static void clean_track_title(const char *fname, char *out, size_t max_len)
 {
     /* Skip leading "# - " or "01 - " or "01. " prefixes */
@@ -124,9 +133,10 @@ static void clean_track_title(const char *fname, char *out, size_t max_len)
         else if (s[2] == '-' && s[3] == ' ') s += 4;
     }
     copy_trunc(out, s, max_len);
-    size_t len = strlen(out);
-    if (len > 4 && ends_with_ci(out, ".mp3"))
-        out[len - 4] = 0;
+    if (is_audio_ext(out)) {
+        char *dot = strrchr(out, '.');
+        if (dot && dot > out) *dot = 0;
+    }
 }
 
 /* Parse /iPod_Control/Music/<Artist>/<Album>/<File>.mp3 */
@@ -203,8 +213,10 @@ int hal_scan_music(TrackInfo *tracks, int max_tracks,
     int qhead = 0, qtail = 0;
     int tcount = 0;
 
-    static const char *roots[2] = { "/iPod_Control/Music", "/Music" };
-    for (int r = 0; r < 2; r++) {
+    static const char *roots[6] = {
+        "/iPod_Control/Music", "/Music", "/Audio", "/Muzik", "/Songs", "/Podcasts"
+    };
+    for (int r = 0; r < 6; r++) {
         DIR *test = opendir(roots[r]);
         if (test) {
             closedir(test);
@@ -236,7 +248,7 @@ int hal_scan_music(TrackInfo *tracks, int max_tracks,
             if (info.attribute & ATTR_DIRECTORY) {
                 if (qtail < DIRQ_MAX && strlen(full) < sizeof(dir_queue[0]))
                     copy_trunc(dir_queue[qtail++], full, sizeof(dir_queue[0]));
-            } else if (ends_with_ci(name, ".mp3")) {
+            } else if (is_audio_ext(name)) {
                 TrackInfo *t = &tracks[tcount++];
                 copy_trunc(t->path, full, sizeof(t->path));
                 t->size = (uint32_t)info.size;
@@ -248,6 +260,34 @@ int hal_scan_music(TrackInfo *tracks, int max_tracks,
             }
         }
         closedir(d);
+    }
+
+    /* Also index top-level audio files dropped directly in root "/" */
+    if (tcount < max_tracks) {
+        DIR *rd = opendir("/");
+        if (rd) {
+            struct dirent *de;
+            while ((de = readdir(rd)) != NULL && tcount < max_tracks) {
+                const char *name = de->d_name;
+                if (!name[0] || name[0] == '.') continue;
+                struct dirinfo info = dir_get_info(rd, de);
+                if (info.attribute & ATTR_DIRECTORY) continue;
+                if (!is_audio_ext(name)) continue;
+                char full[160];
+                if (1 + strlen(name) + 1 >= sizeof(full)) continue;
+                full[0] = '/';
+                strcpy(full + 1, name);
+                TrackInfo *t = &tracks[tcount++];
+                copy_trunc(t->path, full, sizeof(t->path));
+                t->size = (uint32_t)info.size;
+                extract_meta_from_path(full, name,
+                                       t->artist, sizeof(t->artist),
+                                       t->album,  sizeof(t->album),
+                                       t->title,  sizeof(t->title));
+                t->artist_idx = find_or_add_artist(artists, max_artists, out_artists, t->artist);
+            }
+            closedir(rd);
+        }
     }
 
     return tcount;
@@ -382,6 +422,23 @@ int hal_list_dir(const char *path, FsEntry *entries, int max_entries)
         n++;
     }
     closedir(d);
+
+    /* Insertion-sort: directories first, then case-insensitive A-Z */
+    for (int i = 1; i < n; i++) {
+        FsEntry key = entries[i];
+        int j = i - 1;
+        while (j >= 0) {
+            int swap = 0;
+            if (entries[j].is_dir != key.is_dir)
+                swap = (!entries[j].is_dir && key.is_dir);
+            else
+                swap = (strcasecmp(entries[j].name, key.name) > 0);
+            if (!swap) break;
+            entries[j + 1] = entries[j];
+            j--;
+        }
+        entries[j + 1] = key;
+    }
     return n;
 }
 

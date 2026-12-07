@@ -201,6 +201,7 @@ void hal_audio_set_eq(int preset);      /* 0=Normal, 1=Bass, 2=Vocal, 3=Bright *
 void hal_audio_seek_delta(int sec);     /* Relative seek +/- seconds */
 void hal_audio_get_progress(uint32_t *elapsed_sec, uint32_t *total_sec, int *permille);
 void hal_audio_get_spectrum(uint8_t bars[12]); /* Live 12-band visual energy from decoded PCM! */
+const char *hal_audio_format_tag(void);        /* Active codec badge: MP3/OPUS/FLAC/OGG/M4A/WAV/AIFF */
 
 /* ---- Real Hardware Camera (S5L8730 CAMIF + MIPI AUX + OV7692/OV7739) ---- */
 #define CAM_EFFECT_NORMAL   0

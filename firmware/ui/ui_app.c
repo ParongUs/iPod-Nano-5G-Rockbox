@@ -199,7 +199,7 @@ static uint32_t g_vol_show_until = 0;
 #define VID_H           300         /* Native 300 px viewfinder height (y=24..323) */
 #define VID_FRAME_PX    (VID_W * VID_H)
 #define VID_MAX_FRAMES  360         /* 360 x 144,000 B = 49.4 MiB in shared SDRAM arena (~15s @ 24-25 FPS!) */
-#define UI_MAX_PHOTOS   2
+#define UI_MAX_PHOTOS   1
 
 static int      g_cam_running = 0;
 static int      g_cam_video_mode = 0; /* 0=Photo, 1=Video */
@@ -244,11 +244,71 @@ static int      g_tm_rem_ms = 180000;
 static uint32_t g_tm_last_ms = 0;
 
 /* File Browser */
-#define MAX_FS_ENTRIES 48
-static char    g_fs_path[128] = "/";
-static FsEntry g_fs_entries[MAX_FS_ENTRIES];
-static int     g_fs_count = 0;
-static int     g_fs_sel = 0, g_fs_scr = 0;
+#define MAX_FS_ENTRIES 128
+static char          g_fs_path[128] = "/";
+static FsEntry       g_fs_entries[MAX_FS_ENTRIES];
+static int           g_fs_count = 0;
+static int           g_fs_sel = 0, g_fs_scr = 0;
+static ClassicScreen g_files_return_scr = CSCR_EXTRAS;
+
+static int str_ends_ci(const char *s, const char *ext)
+{
+    size_t ls = strlen(s), le = strlen(ext);
+    if (ls < le) return 0;
+    const char *p = s + ls - le;
+    for (size_t i = 0; i < le; i++) {
+        char a = p[i], b = ext[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static const char *audio_ext_badge(const char *name)
+{
+    if (str_ends_ci(name, ".mp3"))  return "MP3";
+    if (str_ends_ci(name, ".opus")) return "OPUS";
+    if (str_ends_ci(name, ".flac")) return "FLAC";
+    if (str_ends_ci(name, ".ogg"))  return "OGG";
+    if (str_ends_ci(name, ".m4a"))  return "M4A";
+    if (str_ends_ci(name, ".aac"))  return "AAC";
+    if (str_ends_ci(name, ".wav"))  return "WAV";
+    if (str_ends_ci(name, ".aif") || str_ends_ci(name, ".aiff")) return "AIF";
+    if (str_ends_ci(name, ".mp4"))  return "MP4";
+    return NULL;
+}
+
+static int is_audio_filename(const char *name)
+{
+    return audio_ext_badge(name) != NULL;
+}
+
+static const char *file_ext_badge(const char *name)
+{
+    const char *ab = audio_ext_badge(name);
+    if (ab) return ab;
+    if (str_ends_ci(name, ".gba")) return "GBA";
+    if (str_ends_ci(name, ".gb"))  return "GB";
+    if (str_ends_ci(name, ".ipg")) return "IPG";
+    if (str_ends_ci(name, ".bmp")) return "BMP";
+    return NULL;
+}
+
+static void clean_fs_title(const char *fname, char *out, size_t max_len)
+{
+    const char *s = fname;
+    if (s[0] == '#' && s[1] == ' ' && s[2] == '-' && s[3] == ' ')
+        s += 4;
+    else if (s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9') {
+        if (s[2] == ' ' && s[3] == '-' && s[4] == ' ') s += 5;
+        else if (s[2] == '.' && s[3] == ' ') s += 4;
+        else if (s[2] == '-' && s[3] == ' ') s += 4;
+    }
+    str_copy(out, max_len, s);
+    char *dot = strrchr(out, '.');
+    if (dot && dot > out) *dot = 0;
+}
 
 static inline int is_en(void) { return g_cfg.lang == LANG_EN; }
 static inline const char *L(const char *tr, const char *en) { return is_en() ? en : tr; }
@@ -341,6 +401,8 @@ static void invalidate_video_arena(void)
     g_vid_arena = NULL;
 }
 
+static void clamp_scroll(int *sel, int *scr, int total, int vis);
+
 static void enter_screen(ClassicScreen scr)
 {
     if (g_scr == CSCR_CAMERA && scr != CSCR_CAMERA && g_cam_running) {
@@ -397,7 +459,11 @@ static void enter_screen(ClassicScreen scr)
     if (scr == CSCR_FILES) {
         g_fs_count = hal_list_dir(g_fs_path, g_fs_entries, MAX_FS_ENTRIES);
         if (g_fs_count < 0) g_fs_count = 0;
-        g_fs_sel = 0; g_fs_scr = 0;
+        if (g_prev_scr != CSCR_NOW_PLAYING) {
+            g_fs_sel = 0; g_fs_scr = 0;
+        } else {
+            clamp_scroll(&g_fs_sel, &g_fs_scr, g_fs_count, LIST_VIS);
+        }
     }
     g_dirty = 1;
 }
@@ -474,6 +540,7 @@ void ui_init(void)
         str_cat(ab, sizeof(ab), dg.spk_ack ? (dg.spk_bus ? "B1 " : "B0 ") : "NoACK ");
         str_cat(ab, sizeof(ab), hal_audio_hp_inserted() ? "HP:1" : "HP:0");
         vboot_log(dg.spk_ack ? VBOOT_OK : VBOOT_WARN, "audio", ab);
+        vboot_log(VBOOT_OK, "codec", "MP3 OPUS FLAC OGG M4A WAV");
     }
 
     vboot_set_progress(82);
@@ -798,11 +865,16 @@ static void render_now_playing(void)
         gfx_land_vgrad(0, 178, 376, 62, rgb565(14, 17, 24), rgb565(0, 0, 0));
         gfx_land_rect_a(0, 178, 376, 1, 0xFFFF, 34);
 
-        /* Top minimal bar with battery % */
-        char hdr_r[24], bp[8];
+        /* Top minimal bar with codec badge + battery % */
+        char hdr_l[32], hdr_r[24], bp[8];
+        strcpy(hdr_l, L("Çalıyor", "Now Playing"));
+        {
+            const char *ft = hal_audio_format_tag();
+            if (ft && ft[0]) { str_cat(hdr_l, sizeof(hdr_l), " • "); str_cat(hdr_l, sizeof(hdr_l), ft); }
+        }
         fmt_u32(bp, (uint32_t)g_bat.percent);
         strcpy(hdr_r, bp); str_cat(hdr_r, sizeof(hdr_r), "%");
-        gfx_land_text(&font_micro, 12, 6, L("Çalıyor", "Now Playing"), rgb565(184, 194, 214));
+        gfx_land_text(&font_micro, 12, 6, hdr_l, rgb565(184, 194, 214));
         gfx_land_text(&font_micro, 332, 6, hdr_r, g_bat.charging ? rgb565(106, 238, 128) : rgb565(220, 228, 244));
 
         /* Left hero album artwork (144x144) with glossy floor reflection */
@@ -842,7 +914,18 @@ static void render_now_playing(void)
     fmt_u32(tbuf, (uint32_t)g_track_count);
     str_cat(cbuf, sizeof(cbuf), tbuf);
     gfx_draw_text(&font_micro, 12, 31, cbuf, th->text_dim, 240);
-    gfx_draw_text_right(&font_micro, LCD_W - 12, 31, eq_name(g_cfg.eq_preset), th->text_dim, 240);
+    {
+        char rtag[32];
+        const char *ft = hal_audio_format_tag();
+        if (ft && ft[0]) {
+            str_copy(rtag, sizeof(rtag), ft);
+            str_cat(rtag, sizeof(rtag), " • ");
+            str_cat(rtag, sizeof(rtag), eq_name(g_cfg.eq_preset));
+        } else {
+            str_copy(rtag, sizeof(rtag), eq_name(g_cfg.eq_preset));
+        }
+        gfx_draw_text_right(&font_micro, LCD_W - 12, 31, rtag, th->text_dim, 240);
+    }
 
     gfx_classic_album_art_img((LCD_W - 160) / 2, 48, 160, art, ART_HERO_SZ, (uint32_t)g_cur_track, 1);
 
@@ -1596,10 +1679,15 @@ static void render_files(void)
         const FsEntry *e = &g_fs_entries[idx];
         const char *val = NULL;
         if (!e->is_dir) {
-            if (e->size >= 1048576u) { fmt_u32(sz, e->size / 1048576u); str_cat(sz, sizeof(sz), "M"); }
-            else if (e->size >= 1024u) { fmt_u32(sz, e->size / 1024u); str_cat(sz, sizeof(sz), "K"); }
-            else { fmt_u32(sz, e->size); str_cat(sz, sizeof(sz), "B"); }
-            val = sz;
+            const char *badge = file_ext_badge(e->name);
+            if (badge) {
+                val = badge;
+            } else {
+                if (e->size >= 1048576u) { fmt_u32(sz, e->size / 1048576u); str_cat(sz, sizeof(sz), "M"); }
+                else if (e->size >= 1024u) { fmt_u32(sz, e->size / 1024u); str_cat(sz, sizeof(sz), "K"); }
+                else { fmt_u32(sz, e->size); str_cat(sz, sizeof(sz), "B"); }
+                val = sz;
+            }
         }
         draw_classic_list_row(i, e->name, val, idx == g_fs_sel, e->is_dir, list_w);
     }
@@ -1617,10 +1705,20 @@ static void render_settings(void)
     gfx_fill_rect(0, TOPBAR_H, LCD_W, LCD_H - TOPBAR_H, th->bg);
     gfx_classic_topbar(L("Ayarlar", "Settings"), g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
 
-    static const char *THEME_TR[] = { "Karanlık", "Saf Siyah", "Klasik Açık" };
-    static const char *THEME_EN[] = { "Dark", "Jet Black", "Classic Light" };
-    static const char *HI_TR[]    = { "Apple Mavi", "Grafit", "Kızıl", "Zümrüt", "Turuncu" };
-    static const char *HI_EN[]    = { "Apple Blue", "Graphite", "Crimson", "Emerald", "Amber" };
+    static const char *THEME_TR[] = {
+        "Karanlık", "Saf Siyah", "Klasik Açık", "Gece Mavisi",
+        "Zümrüt Pro", "Bordo Metal", "Retro Amber", "Siber Mor", "Krem Kağıt"
+    };
+    static const char *THEME_EN[] = {
+        "Dark", "Jet Black", "Classic Light", "Midnight Navy",
+        "Emerald Pro", "Product RED", "Retro Amber", "Ultraviolet", "Warm Paper"
+    };
+    static const char *HI_TR[] = {
+        "Apple Mavi", "Grafit", "Kızıl", "Zümrüt", "Turuncu", "Mor", "Gül Altın"
+    };
+    static const char *HI_EN[] = {
+        "Apple Blue", "Graphite", "Crimson", "Emerald", "Amber", "Violet", "Rose Gold"
+    };
     static const char *FSZ_TR[]   = { "Küçük", "Normal", "Büyük" };
     static const char *FSZ_EN[]   = { "Small", "Medium", "Large" };
     static const char *ROT_TR[]   = { "Otomatik", "Dikey", "Yatay" };
@@ -2333,7 +2431,7 @@ void ui_tick(const InputState *in, uint32_t now_ms)
             case 5:
                 g_cfg.eq_preset = (uint8_t)((g_cfg.eq_preset + 1) % 4);
                 hal_audio_set_eq(g_cfg.eq_preset); hal_settings_save(&g_cfg); g_dirty = 1; break;
-            case 6: enter_screen(CSCR_FILES); break;
+            case 6: g_files_return_scr = CSCR_MUSIC_MENU; enter_screen(CSCR_FILES); break;
             }
         }
         break;
@@ -2393,7 +2491,9 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         if (in->pressed & BTN_MENU) {
             hal_settings_save(&g_cfg);
-            enter_screen(g_prev_scr == CSCR_TRACKS ? CSCR_TRACKS : CSCR_MAIN);
+            if (g_prev_scr == CSCR_TRACKS)     enter_screen(CSCR_TRACKS);
+            else if (g_prev_scr == CSCR_FILES) enter_screen(CSCR_FILES);
+            else                               enter_screen(CSCR_MAIN);
             break;
         }
         if (in->pressed & BTN_RIGHT) {
@@ -2665,7 +2765,7 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         if (in->pressed & BTN_MENU) { enter_screen(CSCR_MAIN); break; }
         if (in->pressed & (BTN_SELECT | BTN_RIGHT)) {
             if (g_extras_sel < 3) { g_clock_tab = g_extras_sel; enter_screen(CSCR_CLOCK); }
-            else enter_screen(CSCR_FILES);
+            else { g_files_return_scr = CSCR_EXTRAS; enter_screen(CSCR_FILES); }
         }
         break;
 
@@ -2701,7 +2801,7 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         if (in->pressed & BTN_MENU) {
             if (strcmp(g_fs_path, "/") == 0) {
-                enter_screen(CSCR_EXTRAS);
+                enter_screen(g_files_return_scr);
             } else {
                 char *sl = strrchr(g_fs_path, '/');
                 if (sl && sl != g_fs_path) *sl = 0; else strcpy(g_fs_path, "/");
@@ -2719,6 +2819,74 @@ void ui_tick(const InputState *in, uint32_t now_ms)
                 g_fs_count = hal_list_dir(g_fs_path, g_fs_entries, MAX_FS_ENTRIES);
                 if (g_fs_count < 0) g_fs_count = 0;
                 g_fs_sel = 0; g_fs_scr = 0; g_dirty = 1;
+            } else if (is_audio_filename(e->name)) {
+                /* Direct multi-format audio playback (MP3/OPUS/FLAC/OGG/M4A/AAC/WAV/AIF)!
+                 * Loads every audio file in this folder into the playlist so Next/Prev work! */
+                int chosen_track = -1;
+                const char *folder_lbl = (strcmp(g_fs_path, "/") == 0)
+                                         ? L("Dosyalar", "Files")
+                                         : strrchr(g_fs_path, '/');
+                if (folder_lbl && folder_lbl[0] == '/' && folder_lbl[1] != 0) folder_lbl++;
+                for (int fi = 0; fi < g_fs_count; fi++) {
+                    const FsEntry *fe = &g_fs_entries[fi];
+                    if (fe->is_dir || !is_audio_filename(fe->name)) continue;
+                    char fpath[160];
+                    if (strcmp(g_fs_path, "/") == 0) {
+                        fpath[0] = '/'; fpath[1] = 0;
+                    } else {
+                        str_copy(fpath, sizeof(fpath), g_fs_path);
+                        str_cat(fpath, sizeof(fpath), "/");
+                    }
+                    str_cat(fpath, sizeof(fpath), fe->name);
+
+                    int tid = -1;
+                    for (int t = 0; t < g_track_count; t++) {
+                        if (strcmp(g_tracks[t].path, fpath) == 0) { tid = t; break; }
+                    }
+                    if (tid < 0) {
+                        if (g_track_count < MAX_TRACKS)
+                            tid = g_track_count++;
+                        else if (fi == g_fs_sel)
+                            tid = MAX_TRACKS - 1;
+                        else
+                            continue;
+                        TrackInfo *tr = &g_tracks[tid];
+                        memset(tr, 0, sizeof(*tr));
+                        str_copy(tr->path, sizeof(tr->path), fpath);
+                        clean_fs_title(fe->name, tr->title, sizeof(tr->title));
+                        str_copy(tr->artist, sizeof(tr->artist), folder_lbl ? folder_lbl : "Dosyalar");
+                        str_copy(tr->album, sizeof(tr->album), g_fs_path);
+                        tr->size = fe->size;
+                        tr->artist_idx = 0;
+                    }
+                    if (fi == g_fs_sel) chosen_track = tid;
+                }
+                if (chosen_track >= 0) {
+                    start_track(chosen_track);
+                    enter_screen(CSCR_NOW_PLAYING);
+                }
+            } else {
+                char full[160];
+                if (strcmp(g_fs_path, "/") == 0) { full[0] = '/'; full[1] = 0; }
+                else { str_copy(full, sizeof(full), g_fs_path); str_cat(full, sizeof(full), "/"); }
+                str_cat(full, sizeof(full), e->name);
+
+                if (str_ends_ci(e->name, ".gba")) {
+                    invalidate_video_arena();
+                    if (gba_emu_load_rom_file(full, e->name) == 0)
+                        enter_screen(CSCR_GBA_PLAY);
+                } else if (str_ends_ci(e->name, ".gb")) {
+                    invalidate_video_arena();
+                    if (gb_emu_load_rom_file(full, e->name) == 0)
+                        enter_screen(CSCR_GB_PLAY);
+                } else if (str_ends_ci(e->name, ".bmp")) {
+                    int slot = (g_disk_wp_count < MAX_WALLPAPERS_DISK) ? g_disk_wp_count++ : (MAX_WALLPAPERS_DISK - 1);
+                    str_copy(g_disk_wps[slot].path, sizeof(g_disk_wps[slot].path), full);
+                    clean_fs_title(e->name, g_disk_wps[slot].name, sizeof(g_disk_wps[slot].name));
+                    g_photo_idx = g_cam_photo_count + slot;
+                    g_photo_disk_loaded = -1;
+                    enter_screen(CSCR_PHOTOS);
+                }
             }
         }
         break;

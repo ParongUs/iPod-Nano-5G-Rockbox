@@ -1,6 +1,6 @@
 #include "hal.h"
 #include "s5l8730_regs.h"
-#include "mp3dec.h"
+#include "audio_codecs.h"
 #include <string.h>
 
 /* External FAT32 file helpers from hal_storage.c */
@@ -65,23 +65,10 @@ static int               g_eq_preset       = 0; /* 0=Normal, 1=Bas, 2=Vokal, 3=C
 static int32_t           eq_lp_l = 0, eq_lp_r = 0;
 static int32_t           eq_hp_l = 0, eq_hp_r = 0;
 
-/* Streaming MP3 decoder state */
-#define MP3_INBUF_SIZE 32768
-static uint8_t     mp3_inbuf[MP3_INBUF_SIZE] __attribute__((aligned(32)));
-static int16_t     mp3_frame_pcm[2304]       __attribute__((aligned(32)));
-static HMP3Decoder mp3_dec        = NULL;
-static int         mp3_fd         = -1;
-static int         mp3_bytes_left = 0;
-static uint8_t    *mp3_read_ptr   = mp3_inbuf;
-static int         mp3_eof        = 0;
+/* Multi-format streaming playback state (MP3/WAV/AIFF/FLAC/OGG/OPUS/AAC/M4A) */
 static int         mp3_playing    = 0;
 static int         mp3_paused     = 0;
 static int         mp3_ended      = 0;
-static uint32_t    mp3_file_size  = 0;
-static uint32_t    mp3_file_pos   = 0;
-static uint32_t    mp3_data_start = 0;
-static uint32_t    mp3_frames_dec = 0;
-static uint32_t    mp3_bitrate    = 128000;
 static uint8_t     g_spectrum[12] = {0};
 
 /* ---- Codec I2C helpers ---- */
@@ -398,8 +385,11 @@ int hal_audio_init(void)
     hal_irq_register(IRQ_DMAC0, dmac0_irq_handler);
     hal_irq_set_enable(IRQ_DMAC0, 1);
 
-    /* 9. Init Helix MP3 decoder */
-    mp3_dec = MP3InitDecoder();
+    /* 9. Bind FAT32 I/O to multi-format audio codec engine */
+    {
+        AudioFileOps ops = { hal_fs_open, hal_fs_read, hal_fs_lseek, hal_fs_close };
+        audio_codecs_set_io(&ops);
+    }
 
     g_audio_ready = 1;
     audio_apply_volume_and_route();
@@ -504,48 +494,6 @@ void hal_audio_fill_diag(HwDiagInfo *d)
     d->mikey_r0c = g_mikey_r0c;
 }
 
-/* ---- MP3 Input Refill ---- */
-static void mp3_refill(void)
-{
-    if (mp3_eof || mp3_fd < 0) return;
-    if (mp3_bytes_left > 0 && mp3_read_ptr != mp3_inbuf)
-        memmove(mp3_inbuf, mp3_read_ptr, (size_t)mp3_bytes_left);
-    mp3_read_ptr = mp3_inbuf;
-
-    int space = MP3_INBUF_SIZE - mp3_bytes_left;
-    if (space < 4096) return;
-
-    int rd = hal_fs_read(mp3_fd, mp3_inbuf + mp3_bytes_left, (size_t)space);
-    if (rd <= 0) {
-        mp3_eof = 1;
-    } else {
-        mp3_bytes_left += rd;
-        mp3_file_pos   += (uint32_t)rd;
-    }
-}
-
-static void mp3_skip_id3v2(void)
-{
-    mp3_refill();
-    if (mp3_bytes_left >= 10 &&
-        mp3_read_ptr[0] == 'I' && mp3_read_ptr[1] == 'D' && mp3_read_ptr[2] == '3') {
-        uint32_t sz = (((uint32_t)(mp3_read_ptr[6] & 0x7Fu)) << 21) |
-                      (((uint32_t)(mp3_read_ptr[7] & 0x7Fu)) << 14) |
-                      (((uint32_t)(mp3_read_ptr[8] & 0x7Fu)) << 7)  |
-                       ((uint32_t)(mp3_read_ptr[9] & 0x7Fu));
-        uint32_t skip = 10u + sz;
-        if (mp3_read_ptr[5] & 0x10u) skip += 10u; /* footer */
-        mp3_data_start = skip;
-        if (skip < mp3_file_size) {
-            hal_fs_lseek(mp3_fd, (int)skip, SEEK_SET);
-            mp3_file_pos   = skip;
-            mp3_bytes_left = 0;
-            mp3_read_ptr   = mp3_inbuf;
-            mp3_refill();
-        }
-    }
-}
-
 /* Simple real-time 1st-order shelf DSP Equalizer on decoded stereo PCM */
 static void apply_dsp_eq(int16_t *pcm, int samps)
 {
@@ -597,24 +545,8 @@ void hal_audio_set_eq(int preset)
 
 void hal_audio_seek_delta(int sec)
 {
-    if (!mp3_playing || mp3_fd < 0) return;
-    uint32_t bps = (mp3_bitrate >= 32000u) ? (mp3_bitrate / 8u) : 16000u;
-    int32_t delta_bytes = sec * (int32_t)bps;
-    int32_t new_pos = (int32_t)mp3_file_pos + delta_bytes;
-    if (new_pos < (int32_t)mp3_data_start) new_pos = (int32_t)mp3_data_start;
-    if ((uint32_t)new_pos >= mp3_file_size - 4096u) {
-        if (mp3_file_size > 4096u) new_pos = (int32_t)(mp3_file_size - 4096u);
-        else new_pos = (int32_t)mp3_data_start;
-    }
-    hal_fs_lseek(mp3_fd, new_pos, SEEK_SET);
-    mp3_file_pos   = (uint32_t)new_pos;
-    mp3_bytes_left = 0;
-    mp3_read_ptr   = mp3_inbuf;
-    mp3_eof        = 0;
-    uint32_t sr = g_cur_srate ? (uint32_t)g_cur_srate : 44100u;
-    uint32_t rel_b = (mp3_file_pos > mp3_data_start) ? (mp3_file_pos - mp3_data_start) : 0;
-    mp3_frames_dec = (uint32_t)(((uint64_t)(rel_b / bps) * sr) / 1152u);
-    mp3_refill();
+    if (!mp3_playing) return;
+    audio_codec_seek_delta(sec);
 }
 
 /* Compute simple 12-bar visual energy from decoded stereo PCM frame */
@@ -645,25 +577,18 @@ int hal_audio_play_file(const char *path, uint32_t file_size)
         if (hal_audio_init() < 0) return -1;
     }
 
-    mp3_fd = hal_fs_open(path);
-    if (mp3_fd < 0) return -2;
+    int srate = 44100;
+    if (audio_codec_open(path, file_size, &srate) != 0)
+        return -2;
 
-    mp3_dec        = MP3InitDecoder();
-    mp3_bytes_left = 0;
-    mp3_read_ptr   = mp3_inbuf;
-    mp3_eof        = 0;
-    mp3_ended      = 0;
-    mp3_paused     = 0;
-    mp3_file_size  = file_size ? file_size : 1u;
-    mp3_file_pos   = 0;
-    mp3_data_start = 0;
-    mp3_frames_dec = 0;
-    mp3_bitrate    = 192000;
-    memset(g_spectrum, 0, sizeof(g_spectrum));
+    if (srate > 0 && srate != g_cur_srate)
+        audio_set_samplerate(srate);
 
-    mp3_skip_id3v2();
-    mp3_playing = 1;
+    mp3_ended        = 0;
+    mp3_paused       = 0;
+    mp3_playing      = 1;
     g_audio_idle_off = 0;
+    memset(g_spectrum, 0, sizeof(g_spectrum));
 
     /* Pre-start DMA with silence, then immediately fill ring via service */
     dma_start();
@@ -693,10 +618,7 @@ void hal_audio_stop(void)
     mp3_paused  = 0;
     mp3_ended   = 0;
     dma_stop();
-    if (mp3_fd >= 0) {
-        hal_fs_close(mp3_fd);
-        mp3_fd = -1;
-    }
+    audio_codec_close();
     memset(g_spectrum, 0, sizeof(g_spectrum));
     audio_apply_volume_and_route();
 }
@@ -705,87 +627,28 @@ int hal_audio_is_playing(void)  { return mp3_playing && !mp3_paused; }
 int hal_audio_is_paused(void)   { return mp3_playing && mp3_paused; }
 int hal_audio_track_ended(void) { return mp3_ended; }
 
-/* Fill one 2304-halfword DMA chunk with decoded stereo PCM */
+/* Fill one 2304-halfword DMA chunk with decoded stereo PCM from active codec */
 static int decode_one_chunk(int16_t *dst)
 {
-    if (!mp3_playing || mp3_paused || !mp3_dec) {
+    if (!mp3_playing || mp3_paused) {
         memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
         return 0;
     }
 
-    for (int tries = 0; tries < 12; tries++) {
-        if (mp3_bytes_left < 2048 && !mp3_eof)
-            mp3_refill();
-
-        if (mp3_bytes_left < 4) {
-            mp3_playing = 0;
-            mp3_ended   = 1;
-            memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
-            return 0;
-        }
-
-        int off = MP3FindSyncWord(mp3_read_ptr, mp3_bytes_left);
-        if (off < 0) {
-            mp3_bytes_left = 0;
-            mp3_read_ptr   = mp3_inbuf;
-            if (mp3_eof) {
-                mp3_playing = 0;
-                mp3_ended   = 1;
-                memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
-                return 0;
-            }
-            continue;
-        }
-        mp3_read_ptr   += off;
-        mp3_bytes_left -= off;
-
-        int err = MP3Decode(mp3_dec, &mp3_read_ptr, &mp3_bytes_left, mp3_frame_pcm, 0);
-        if (err == ERR_MP3_NONE) {
-            MP3FrameInfo fi;
-            MP3GetLastFrameInfo(mp3_dec, &fi);
-            if (fi.samprate > 0 && fi.samprate != g_cur_srate)
-                audio_set_samplerate(fi.samprate);
-            if (fi.bitrate > 0)
-                mp3_bitrate = (uint32_t)fi.bitrate;
-            mp3_frames_dec++;
-
-            if (fi.nChans == 2 && fi.outputSamps == CHUNK_SAMPS) {
-                memcpy(dst, mp3_frame_pcm, CHUNK_SAMPS * sizeof(int16_t));
-            } else if (fi.nChans == 1) {
-                /* Mono -> duplicate to stereo */
-                int n = fi.outputSamps;
-                if (n > CHUNK_SAMPS / 2) n = CHUNK_SAMPS / 2;
-                for (int i = 0; i < n; i++) {
-                    dst[i * 2]     = mp3_frame_pcm[i];
-                    dst[i * 2 + 1] = mp3_frame_pcm[i];
-                }
-                for (int i = n * 2; i < CHUNK_SAMPS; i++) dst[i] = 0;
-            } else {
-                int n = fi.outputSamps;
-                if (n > CHUNK_SAMPS) n = CHUNK_SAMPS;
-                memcpy(dst, mp3_frame_pcm, (size_t)n * sizeof(int16_t));
-                if (n < CHUNK_SAMPS)
-                    memset(dst + n, 0, (size_t)(CHUNK_SAMPS - n) * sizeof(int16_t));
-            }
-            apply_dsp_eq(dst, CHUNK_SAMPS);
-            update_spectrum(dst, CHUNK_SAMPS);
-            return 1;
-        } else if (err == ERR_MP3_INDATA_UNDERFLOW || err == ERR_MP3_MAINDATA_UNDERFLOW) {
-            if (mp3_eof) {
-                mp3_playing = 0;
-                mp3_ended   = 1;
-                memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
-                return 0;
-            }
-            mp3_refill();
-        } else {
-            /* Bad sync / frame: advance 1 byte and resync */
-            if (mp3_bytes_left > 0) { mp3_read_ptr++; mp3_bytes_left--; }
-        }
+    int srate = g_cur_srate;
+    int ok = audio_codec_decode_chunk(dst, &srate);
+    if (!ok) {
+        mp3_playing = 0;
+        mp3_ended   = 1;
+        memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
+        return 0;
     }
+    if (srate > 0 && srate != g_cur_srate)
+        audio_set_samplerate(srate);
 
-    memset(dst, 0, CHUNK_SAMPS * sizeof(int16_t));
-    return 0;
+    apply_dsp_eq(dst, CHUNK_SAMPS);
+    update_spectrum(dst, CHUNK_SAMPS);
+    return 1;
 }
 
 void hal_audio_service(void)
@@ -824,23 +687,15 @@ void hal_audio_get_progress(uint32_t *elapsed_sec, uint32_t *total_sec, int *per
         *elapsed_sec = 0; *total_sec = 0; *permille = 0;
         return;
     }
-    uint32_t sr = g_cur_srate ? (uint32_t)g_cur_srate : 44100u;
-    uint32_t el = (uint32_t)(((uint64_t)mp3_frames_dec * 1152u) / sr);
-    uint32_t audio_bytes = (mp3_file_size > mp3_data_start) ? (mp3_file_size - mp3_data_start) : mp3_file_size;
-    uint32_t bps = (mp3_bitrate >= 32000u) ? (mp3_bitrate / 8u) : 16000u;
-    uint32_t tot = audio_bytes / bps;
-    if (tot < el + 1) tot = el + 1;
-
-    uint32_t pos = (mp3_file_pos > mp3_data_start) ? (mp3_file_pos - mp3_data_start) : 0;
-    int pm = (audio_bytes > 0) ? (int)(((uint64_t)pos * 1000u) / audio_bytes) : 0;
-    if (pm > 1000) pm = 1000;
-
-    *elapsed_sec = el;
-    *total_sec   = tot;
-    *permille    = pm;
+    audio_codec_get_progress(elapsed_sec, total_sec, permille);
 }
 
 void hal_audio_get_spectrum(uint8_t bars[12])
 {
     memcpy(bars, g_spectrum, 12);
+}
+
+const char *hal_audio_format_tag(void)
+{
+    return audio_codec_format_tag();
 }

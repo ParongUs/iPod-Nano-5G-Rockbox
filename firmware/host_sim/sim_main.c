@@ -97,7 +97,29 @@ int hal_load_bmp_wallpaper(const char *p, uint16_t *d) {
             d[y * LCD_W + x] = rgb565(22 + (y * 85) / LCD_H, 28 + (x * 48) / LCD_W, 44 + ((LCD_H - y) * 72) / LCD_H);
     return 0;
 }
-int hal_list_dir(const char *p, FsEntry *e, int m) { (void)p; (void)e; (void)m; return 0; }
+int hal_list_dir(const char *p, FsEntry *e, int m) {
+    (void)p;
+    static const struct { const char *n; uint32_t sz; uint8_t d; } DEMO[] = {
+        { "Games",               0,        1 },
+        { "Music",               0,        1 },
+        { "Virtual_Insanity.opus", 3420000, 0 },
+        { "Instant_Crush.flac",   28400000, 0 },
+        { "After_Dark.m4a",        5240000, 0 },
+        { "Bohemian.ogg",          4120000, 0 },
+        { "Smooth_Criminal.mp3",   5800000, 0 },
+        { "Studio_Master.wav",    42100000, 0 },
+        { "Podcast_Ep1.aac",       2640000, 0 },
+        { "Pokemon_Emerald.gba",  16777216, 0 },
+    };
+    int n = (int)(sizeof(DEMO) / sizeof(DEMO[0]));
+    if (n > m) n = m;
+    for (int i = 0; i < n; i++) {
+        strcpy(e[i].name, DEMO[i].n);
+        e[i].size = DEMO[i].sz;
+        e[i].is_dir = DEMO[i].d;
+    }
+    return n;
+}
 int hal_scan_gb_roms(DiskWallpaper *roms, int max_roms) {
     if (max_roms < 2) return 0;
     strcpy(roms[0].path, "/Games/Tetris.gb"); strcpy(roms[0].name, "Tetris");
@@ -142,6 +164,7 @@ int  hal_audio_track_ended(void) { return 0; }
 void hal_audio_service(void) {}
 void hal_audio_get_progress(uint32_t *el, uint32_t *tot, int *pm) { *el = 94; *tot = 228; *pm = 412; }
 void hal_audio_get_spectrum(uint8_t bars[12]) { memset(bars, 40, 12); }
+const char *hal_audio_format_tag(void) { return "OPUS"; }
 
 int  hal_camera_start(void) { return 0; }
 void hal_camera_stop(void) {}
@@ -197,26 +220,26 @@ int main(void)
 {
     ui_init();
     struct { ClassicScreen scr; int mode; int hi; int msel; int fsz; int fbold; int camv; int gb; const char *fn; } shots[] = {
-        /* Row 1: Verbose Boot Console, Split Main Menu, Original iPod Games Menu, Vortex 360°! */
-        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 9, "v2_01_main_music.ppm" },
-        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 4, 1, 1, 0, 0, "v2_02_main_cam.ppm" },
-        { CSCR_IPOD_GAMES,  THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_03_main_games.ppm" },
-        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 11, "v2_04_main_clock.ppm" },
-        /* Row 2: Klondike Solitaire, Accel Maze, Music Quiz, USB Disk Mode */
-        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 12, "v2_05_muzikler.ppm" },
-        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 13, "v2_06_caliyor.ppm" },
-        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 14, "v2_07_coverflow.ppm" },
-        { CSCR_USB_DISK,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_08_camera_rec.ppm" },
-        /* Row 3: Now Playing (Portrait), Cover Flow 3D, GBA Landscape 360x240, Games Hub */
-        { CSCR_NOW_PLAYING, THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_09_games.ppm" },
-        { CSCR_COVER_FLOW,  THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_10_gb_menu.ppm" },
-        { CSCR_GBA_PLAY,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 2, 2, "v2_11_gb_live.ppm" },
-        { CSCR_GAMES,       THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_12_settings.ppm" },
-        /* Row 4: Settings (Pil Tasarrufu + Verbose Boot), Settings OLED, SmolLM2 AI, About (WFI + Spk) */
-        { CSCR_SETTINGS,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_13_font_thin_sm.ppm" },
-        { CSCR_SETTINGS,    THEME_OLED_BLACK, HI_CRIMSON,    0, 2, 1, 0, 0, "v2_14_font_bold_lg.ppm" },
-        { CSCR_AI_MENU,     THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_15_light_orig.ppm" },
-        { CSCR_ABOUT,       THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_16_about_orb.ppm" },
+        /* Row 1: Pure-Log Verbose Boot, Default Classic Dark, File Browser (OPUS/FLAC/M4A/OGG/MP3), Now Playing (OPUS tag) */
+        { CSCR_MAIN,        THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 9, "v2_01_main_music.ppm" },
+        { CSCR_MAIN,        THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_02_main_cam.ppm" },
+        { CSCR_FILES,       THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_03_main_games.ppm" },
+        { CSCR_NOW_PLAYING, THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_04_main_clock.ppm" },
+        /* Row 2: 4 New Themes — Midnight Navy, Product RED, Emerald Pro, Retro Amber */
+        { CSCR_MAIN,        THEME_MIDNIGHT_NAVY, HI_APPLE_BLUE, 1, 1, 1, 0, 0, "v2_05_muzikler.ppm" },
+        { CSCR_MAIN,        THEME_CRIMSON_DARK,  HI_CRIMSON,    2, 1, 1, 0, 0, "v2_06_caliyor.ppm" },
+        { CSCR_MAIN,        THEME_EMERALD_PRO,   HI_EMERALD,    4, 1, 1, 0, 0, "v2_07_coverflow.ppm" },
+        { CSCR_MAIN,        THEME_RETRO_AMBER,   HI_AMBER,      5, 1, 1, 0, 0, "v2_08_camera_rec.ppm" },
+        /* Row 3: Cyber Violet, Warm Paper + Rose Gold, Cover Flow 3D, GBA Landscape */
+        { CSCR_MAIN,        THEME_CYBER_VIOLET,  HI_VIOLET,     0, 1, 1, 0, 0, "v2_09_games.ppm" },
+        { CSCR_SETTINGS,    THEME_WARM_PAPER,    HI_ROSE_GOLD,  0, 1, 1, 0, 0, "v2_10_gb_menu.ppm" },
+        { CSCR_COVER_FLOW,  THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_11_gb_live.ppm" },
+        { CSCR_GBA_PLAY,    THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 2, 2, "v2_12_settings.ppm" },
+        /* Row 4: Original iPod Vortex, Settings (Dark + Violet), USB Disk Mode, About Orb */
+        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 11, "v2_13_font_thin_sm.ppm" },
+        { CSCR_SETTINGS,    THEME_DARK_SLATE,    HI_VIOLET,     0, 1, 1, 0, 0, "v2_14_font_bold_lg.ppm" },
+        { CSCR_USB_DISK,    THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_15_light_orig.ppm" },
+        { CSCR_ABOUT,       THEME_DARK_SLATE,    HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_16_about_orb.ppm" },
     };
     for (int i = 0; i < 16; i++) {
         ui_sim_set_theme(shots[i].mode, shots[i].hi);

@@ -19,14 +19,16 @@ This project would not be possible without the groundbreaking reverse-engineerin
 ## Emulators, Audio & On-Device AI
 
 - **Mahyar Koshkouei (`deltabeard/Peanut-GB`)** — Single-header Game Boy (DMG) emulator core (`peanut_gb.h`, MIT License)
-- **RealNetworks / Helix Community** — Fixed-point ARM MP3 decoder (`firmware/third_party/helix`)
+- **RealNetworks / Helix Community (`pschatzmann/arduino-libhelix`)** — Fixed-point ARM MP3 (`firmware/third_party/helix`) & AAC-LC (`firmware/third_party/helix_aac`) decoders
+- **Xiph.Org Foundation** — Official fixed-point **libopus 1.4** (`firmware/third_party/opus`, BSD-3), **Tremor** fixed-point Ogg Vorbis (`firmware/third_party/tremor`, BSD-3), and **libogg 1.3.5** (`firmware/third_party/ogg`, BSD-3)
+- **David Reid (`mackron/dr_libs`)** — Pure-integer single-header **dr_flac** lossless FLAC decoder (`firmware/third_party/dr_flac`, MIT-0 / Public Domain)
 - **HuggingFaceTB (`SmolLM2-135M-Instruct`)** — Base open-weights 135M LLM adapted for quantized on-device iPod inference (`llama_n5g.c`)
 - **fontTools Contributors** — Open-source Python font manipulation library used for deterministic on-device bootstub synthesis
 - **PyUSB & libusb Contributors** — Cross-platform USB stack powering Windows, macOS, and Linux support
 
 ## Dark Classic OS & Cross-Platform One-Click Installer
 
-- **2009 Apple Classic Dark OS**, ARM7TDMI GBA Emulator, Landscape Arcade Games, Baseline JPEG/BMP Album Art Decoder, S5L8730 USB 2.0 Mass Storage (BOT/SCSI), Camera HAL rotation fix, Persistent NAND Settings, Menu Slide Animations, and Cross-Platform One-Click Jailbreak App.
+- **2009 Apple Classic Dark OS**, Multi-Format Audio Engine (MP3/Opus/FLAC/OGG/M4A/AAC/WAV/AIFF) + Direct File Browser Playback, 9 Handcrafted Themes & 7 Highlight Accents, Raw-Log Verbose Boot, S5L8730 WFI+DVFS Battery Optimization, Original iPod Click Wheel Games + `.ipg` Inspector, ARM7TDMI GBA Emulator, Landscape Arcade Games, Baseline JPEG/BMP Album Art Decoder, S5L8730 USB 2.0 Mass Storage (BOT/SCSI), Native HD Camera & Video Recorder, Persistent NAND Settings, Menu Slide Animations, and Cross-Platform One-Click Jailbreak App.
 
 ---
 

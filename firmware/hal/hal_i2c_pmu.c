@@ -452,8 +452,9 @@ void hal_settings_load(UserSettings *s)
     if ((magic & 0xF0u) == 0xA0u) {
         uint8_t b0 = hal_pmu_rd(0x60);
         s->wallpaper_idx = b0 & 0x0Fu;
+        if (s->wallpaper_idx >= 9) s->wallpaper_idx = 0;
         s->accent_idx    = (b0 >> 4) & 0x07u;
-        if (s->accent_idx > 4) s->accent_idx = 0;
+        if (s->accent_idx > 6) s->accent_idx = 0;
         s->lang          = (b0 >> 7) & 0x01u;
         s->wheel_sens    = magic & 0x03u;
         if (s->wheel_sens > 2) s->wheel_sens = 1;

@@ -3,11 +3,17 @@
 
 #include "hal.h"
 
-/* Theme surface modes selectable live in Settings -> Tema */
-#define THEME_DARK_SLATE 0  /* 2009 Dark Titanium (#0E1016 bg, brushed metal bar) */
-#define THEME_OLED_BLACK 1  /* Pure Jet Black (#000000 bg) */
-#define THEME_LIGHT_ORIG 2  /* 1-to-1 Factory 2009 White Apple iPod */
-#define THEME_MODE_COUNT 3
+/* Theme surface modes selectable live in Settings -> Tema (9 handcrafted themes!) */
+#define THEME_DARK_SLATE    0  /* DEFAULT: 2009 Apple Classic Dark Titanium (#0E1016) */
+#define THEME_OLED_BLACK    1  /* Pure Jet Black (#000000) */
+#define THEME_LIGHT_ORIG    2  /* 1-to-1 Factory 2009 White Apple iPod */
+#define THEME_MIDNIGHT_NAVY 3  /* Deep Midnight Sapphire Blue */
+#define THEME_EMERALD_PRO   4  /* Dark Studio Forest Emerald */
+#define THEME_CRIMSON_DARK  5  /* Anodized (PRODUCT)RED Dark Burgundy */
+#define THEME_RETRO_AMBER   6  /* Vintage Hi-Fi Warm Amber CRT */
+#define THEME_CYBER_VIOLET  7  /* Midnight Ultraviolet / Amethyst */
+#define THEME_WARM_PAPER    8  /* Soft Vintage Champagne / Cream Light */
+#define THEME_MODE_COUNT    9
 
 /* Highlight bar accent colors selectable live in Settings -> Seçim Rengi */
 #define HI_APPLE_BLUE  0    /* Iconic 2009 Apple Glossy Aqua Blue */
@@ -15,7 +21,9 @@
 #define HI_CRIMSON     2    /* Apple Music Crimson */
 #define HI_EMERALD     3    /* Deep Emerald */
 #define HI_AMBER       4    /* Pro Amber */
-#define HI_COUNT       5
+#define HI_VIOLET      5    /* Ultraviolet Gloss */
+#define HI_ROSE_GOLD   6    /* Metallic Rose Gold */
+#define HI_COUNT       7
 
 typedef enum {
     CSCR_MAIN = 0,     /* Authentic 2009 Apple Split-Screen Main Menu ("iPod") */
