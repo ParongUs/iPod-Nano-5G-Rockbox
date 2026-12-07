@@ -74,6 +74,8 @@ def build_host_sim():
         BASE / "gen" / "apple_tiles.c",
         BASE / "gen" / "fonts.c",
         BASE / "ui"  / "games.c",
+        BASE / "ui"  / "ipod_games.c",
+        BASE / "ui"  / "vboot.c",
     ]
     cmd = [
         host_gcc, "-O2", "-std=gnu11", "-DHOST_SIM",
@@ -184,6 +186,8 @@ def build_arm_firmware():
         (BASE / "gen" / "apple_tiles.c", "apple_tiles.o"),
         (BASE / "gen" / "fonts.c",       "fonts.o"),
         (BASE / "ui"  / "games.c",       "games.o"),
+        (BASE / "ui"  / "ipod_games.c",  "ipod_games.o"),
+        (BASE / "ui"  / "vboot.c",       "vboot.o"),
         (BASE / "main.c",                "main.o"),
     ]:
         compile_c(src, name, APP_FLAGS)

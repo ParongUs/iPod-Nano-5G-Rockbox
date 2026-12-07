@@ -28,6 +28,9 @@ typedef enum {
     CSCR_CAMERA,       /* Real hardware Camera: BOTH Photo AND Video Recording! */
     CSCR_PHOTOS,       /* Captured photos + E:\Wallpapers viewer */
     CSCR_GAMES,        /* 2009 Classic Dark Games Menu + 3 Arcade Games */
+    CSCR_IPOD_GAMES,   /* Original Apple iPod Games (Vortex, Klondike, Maze, Quiz + .ipg) */
+    CSCR_IPOD_PLAY,    /* Live Original iPod Click Wheel Game */
+    CSCR_IPOD_INFO,    /* Parsed .ipg / iPod_Control/Games_RO Package Inspector */
     CSCR_GBA_MENU,     /* Game Boy Advance (.gba) ROM Selector (E:\Games\ + Built-in Demo) */
     CSCR_GBA_PLAY,     /* Live ARM7TDMI Game Boy Advance Emulator (Portrait & 360x240 Landscape!) */
     CSCR_GB_MENU,      /* Game Boy (.gb) ROM Selector (E:\Games\ + Built-in Demo) */
@@ -48,6 +51,8 @@ void ui_tick(const InputState *in, uint32_t now_ms);
 void ui_render(void);
 int  ui_is_dirty(void);
 void ui_mark_dirty(void);
+int  ui_is_sleeping(void);
+int  ui_wants_fast_loop(void);
 
 #ifdef HOST_SIM
 void ui_sim_set_screen(ClassicScreen scr);
@@ -59,6 +64,7 @@ void ui_sim_set_cam_video_demo(int rec_mode);
 void ui_sim_set_landscape(int land);
 void ui_sim_launch_gb_demo(void);
 void ui_sim_launch_gba_demo(void);
+void ui_sim_launch_ipod_game(int game_id);
 void ui_sim_launch_arcade(int game_id);
 void ui_sim_set_ai_demo(const char *prompt, const char *reply);
 #endif

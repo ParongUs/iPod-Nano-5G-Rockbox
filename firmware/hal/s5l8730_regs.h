@@ -61,8 +61,15 @@ static inline void hw_clockgate_enable(int gate, int enable)
 #define USB_PHY_REG(o) (*(volatile uint32_t *)(PHY_BASE + (o)))
 #define CHIPID_REG(o)  (*(volatile uint32_t *)(CHIPID_BASE + (o)))
 
-/* ---- Timers ---- */
+/* ---- Timers (hw_docs/timers-watchdog.md: Timer 4 = 1MHz usec, Timer 5 = VIC IRQ 7 tick) ---- */
 #define USEC_TIMER (*(volatile uint32_t *)0x3C7000B4u)
+#define T5_CON          (*(volatile uint32_t *)0x3C7000C0u)
+#define T5_CMD          (*(volatile uint32_t *)0x3C7000C4u)
+#define T5_DATA0        (*(volatile uint32_t *)0x3C7000C8u)
+#define T5_PRE          (*(volatile uint32_t *)0x3C7000D0u)
+#define TIMER_INT_STS   (*(volatile uint32_t *)0x3C700118u)
+#define TIMER_INT_ALIAS (*(volatile uint32_t *)0x3C710000u)
+#define IRQ_TIMER5      7
 
 /* ---- GPIO ---- */
 #define GPIOCMD    (*(volatile uint32_t *)0x3CF00240u)

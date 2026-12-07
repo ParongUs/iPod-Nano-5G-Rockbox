@@ -297,9 +297,10 @@ void hal_camera_stop(void)
 
     cam_sensor_power(0, 0);
 
-    /* Gate clocks back off to save battery */
+    /* Gate clocks & camera LDO4 back off to save battery (hw_docs/pmu.md line 146) */
     PWRCON0 |= (0x00020000u | 0x00040000u);
     PWRCON3 |= 0x00008000u;
+    hal_pmu_wr(0x10u, (uint8_t)(hal_pmu_rd(0x10u) & ~0x20u));
 
     g_cam_active = 0;
 }

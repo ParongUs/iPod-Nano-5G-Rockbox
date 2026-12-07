@@ -317,9 +317,19 @@ int hal_hold_is_locked(void)
 /* ---- Real Hardware 3-Axis Accelerometer (hw_docs/i2c.md: I2C0 7-bit 0x09 = wire 0x12,
  *      WHO_AM_I 0x0F = 0x12; recovery write / fallback 0x32; single-byte axis reads!) ---- */
 static int     g_accel_state = 0; /* 0=uninit, 1=ok, -1=absent */
+static int     g_accel_powered = 1;
 static uint8_t g_accel_addr  = 0;
 static uint8_t g_accel_who   = 0;
 static int8_t  g_accel_lx = 0, g_accel_ly = 0, g_accel_lz = 0;
+
+void hal_accel_set_power(int on)
+{
+    int want = on ? 1 : 0;
+    if (g_accel_state != 1 || g_accel_addr == 0 || want == g_accel_powered) return;
+    /* LIS331DLM CTRL_REG1 (0x20): 0x27 = Normal 50Hz XYZ, 0x00 = Power-Down (<1 uA!) */
+    hal_i2c_write_byte(0, g_accel_addr, 0x20u, want ? 0x27u : 0x00u);
+    g_accel_powered = want;
+}
 
 static int accel_try_addr(uint8_t addr)
 {
@@ -352,6 +362,9 @@ int hal_accel_read(int *ax, int *ay, int *az)
             }
         }
         g_accel_state = 1;
+        g_accel_powered = 1;
+    } else if (!g_accel_powered) {
+        hal_accel_set_power(1);
     }
 
     /* Read OUT_X_H (0x29), OUT_Y_H (0x2B), OUT_Z_H (0x2D) as individual bytes so
@@ -397,6 +410,15 @@ void hal_power_off(void)
     for (;;) hal_udelay(100000);
 }
 
+/* Early pre-NAND check from PMU scratch reg 0x5B (defaults to Verbose Boot ON!) */
+int hal_boot_verbose_enabled(void)
+{
+    uint8_t b3 = hal_pmu_rd(0x5Bu);
+    if ((b3 & 0xF0u) == 0xA0u)
+        return (b3 & 0x01u) ? 1 : 0;
+    return 1; /* Default ON so Verbose Boot works immediately after install */
+}
+
 /* ---- Permanent Settings Persistence (FAT32 NAND primary + PMU scratch secondary) ---- */
 void hal_settings_load(UserSettings *s)
 {
@@ -413,13 +435,19 @@ void hal_settings_load(UserSettings *s)
     s->font_size     = 1; /* Normal */
     s->font_bold     = 1; /* 2009 Apple Bold */
     s->rotate_mode   = 0; /* Auto-rotate */
+    s->verbose_boot  = 1; /* Live Darwin-style Verbose Boot ON */
+    s->power_mode    = PWR_MODE_BALANCED; /* WFI + Balanced DVFS */
 
     /* Primary: persistent CRC32-verified FAT32 file /.rockbox/dark_classic.cfg on NAND!
      * Survives full power-off, battery drain, and Menu+Select hardware resets! */
-    if (hal_storage_ready() && hal_settings_load_disk(s) == 0)
+    if (hal_storage_ready() && hal_settings_load_disk(s) == 0) {
+        /* Keep PMU scratch 0x5B synced for next cold boot pre-NAND read */
+        uint8_t b3 = (uint8_t)(0xA0u | (s->verbose_boot ? 1u : 0u) | ((s->power_mode & 0x03u) << 1));
+        hal_pmu_wr(0x5Bu, b3);
         return;
+    }
 
-    /* Secondary fallback: PMU scratch regs 0x60..0x62 */
+    /* Secondary fallback: PMU scratch regs 0x5B, 0x60..0x62 */
     uint8_t magic = hal_pmu_rd(0x61);
     if ((magic & 0xF0u) == 0xA0u) {
         uint8_t b0 = hal_pmu_rd(0x60);
@@ -439,17 +467,25 @@ void hal_settings_load(UserSettings *s)
         s->rotate_mode = (b2 >> 3) & 0x03u;
         if (s->rotate_mode > 2) s->rotate_mode = 0;
     }
+    uint8_t b3 = hal_pmu_rd(0x5Bu);
+    if ((b3 & 0xF0u) == 0xA0u) {
+        s->verbose_boot = b3 & 0x01u;
+        s->power_mode   = (b3 >> 1) & 0x03u;
+        if (s->power_mode > 2) s->power_mode = PWR_MODE_BALANCED;
+    }
 }
 
 void hal_settings_save(const UserSettings *s)
 {
-    /* Write fast PMU scratch cache */
+    /* Write fast PMU scratch cache (0x5B is read pre-NAND at cold boot for Verbose Boot!) */
     uint8_t b0 = (uint8_t)((s->wallpaper_idx & 0x0Fu) | ((s->accent_idx & 0x07u) << 4) | ((s->lang & 1u) << 7));
     uint8_t b1 = (uint8_t)(0xA0u | (s->wheel_sens & 0x03u) | ((s->audio_out & 0x03u) << 2));
     uint8_t b2 = (uint8_t)(0xA0u | (s->font_size & 0x03u) | ((s->font_bold & 1u) << 2) | ((s->rotate_mode & 0x03u) << 3));
+    uint8_t b3 = (uint8_t)(0xA0u | (s->verbose_boot ? 1u : 0u) | ((s->power_mode & 0x03u) << 1));
     hal_pmu_wr(0x60, b0);
     hal_pmu_wr(0x61, b1);
     hal_pmu_wr(0x62, b2);
+    hal_pmu_wr(0x5Bu, b3);
 
     /* Persist permanently to /.rockbox/dark_classic.cfg + FTL flush! */
     if (hal_storage_ready() && !hal_usb_msc_is_active())

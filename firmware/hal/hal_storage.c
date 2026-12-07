@@ -430,6 +430,248 @@ int hal_scan_gba_roms(DiskWallpaper *roms, int max_roms)
     return scan_roms_ext(roms, max_roms, ".gba", 4);
 }
 
+/* ---- Original Apple iPod Click Wheel Games (.ipg ZIP + iPod_Control/Games_RO) Scanner ---- */
+static int contains_ci(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !*needle) return 0;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i]) {
+            char a = p[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) break;
+            i++;
+        }
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+static uint8_t match_native_ipod_game(const char *name)
+{
+    if (contains_ci(name, "vortex"))    return 1;
+    if (contains_ci(name, "klondike") || contains_ci(name, "solitaire")) return 2;
+    if (contains_ci(name, "maze"))      return 3;
+    if (contains_ci(name, "quiz"))      return 4;
+    if (contains_ci(name, "brick") || contains_ci(name, "arkanoid"))     return 5;
+    if (contains_ci(name, "tetris") || contains_ci(name, "tetrix"))      return 6;
+    return 0;
+}
+
+/* Extract <key>KEY</key> ... <string>VAL</string> from an XML manifest.plist buffer */
+static void plist_extract_string(const char *xml, const char *key, char *out, size_t out_cap)
+{
+    if (!xml || !key || !out || out_cap < 2) return;
+    char pat[48];
+    size_t kl = strlen(key);
+    if (kl > 34) return;
+    pat[0] = '<'; pat[1] = 'k'; pat[2] = 'e'; pat[3] = 'y'; pat[4] = '>';
+    memcpy(pat + 5, key, kl);
+    memcpy(pat + 5 + kl, "</key>", 7);
+
+    const char *p = xml;
+    size_t pl = strlen(pat);
+    while (*p) {
+        if (memcmp(p, pat, pl) == 0) {
+            p += pl;
+            /* Seek next <string>...</string> */
+            const char *s = p;
+            int limit = 160;
+            while (*s && limit-- > 0) {
+                if (memcmp(s, "<string>", 8) == 0) {
+                    s += 8;
+                    size_t n = 0;
+                    while (*s && *s != '<' && n + 1 < out_cap)
+                        out[n++] = *s++;
+                    out[n] = 0;
+                    return;
+                }
+                s++;
+            }
+            return;
+        }
+        p++;
+    }
+}
+
+static void parse_manifest_buf(const char *xml, IpodGameEntry *g)
+{
+    char tmp[48];
+    tmp[0] = 0;
+    plist_extract_string(xml, "Name", tmp, sizeof(tmp));
+    if (!tmp[0]) plist_extract_string(xml, "CFBundleDisplayName", tmp, sizeof(tmp));
+    if (!tmp[0]) plist_extract_string(xml, "CFBundleName", tmp, sizeof(tmp));
+    if (tmp[0]) copy_trunc(g->name, tmp, sizeof(g->name));
+
+    tmp[0] = 0;
+    plist_extract_string(xml, "GUID", tmp, sizeof(tmp));
+    if (!tmp[0]) plist_extract_string(xml, "CFBundleIdentifier", tmp, sizeof(tmp));
+    if (!tmp[0]) plist_extract_string(xml, "GameID", tmp, sizeof(tmp));
+    if (tmp[0]) copy_trunc(g->game_id, tmp, sizeof(g->game_id));
+
+    tmp[0] = 0;
+    plist_extract_string(xml, "Executable", tmp, sizeof(tmp));
+    if (!tmp[0]) plist_extract_string(xml, "CFBundleExecutable", tmp, sizeof(tmp));
+    if (tmp[0]) copy_trunc(g->exec_name, tmp, sizeof(g->exec_name));
+}
+
+/* Inspect an .ipg (ZIP archive) local headers for manifest.plist, EAPP magic & FairPlay .sinf */
+static void inspect_ipg_zip(IpodGameEntry *g)
+{
+    int fd = hal_fs_open(g->path);
+    if (fd < 0) return;
+
+    uint32_t pos = 0;
+    uint8_t hdr[30];
+    char ename[96];
+    for (int ent = 0; ent < 48; ent++) {
+        if (hal_fs_lseek(fd, (int)pos, SEEK_SET) < 0) break;
+        if (hal_fs_read(fd, hdr, 30) != 30) break;
+        /* PK\x03\x04 local file header magic */
+        if (hdr[0] != 'P' || hdr[1] != 'K' || hdr[2] != 3 || hdr[3] != 4) break;
+
+        uint16_t method  = (uint16_t)hdr[8]  | ((uint16_t)hdr[9]  << 8);
+        uint32_t comp_sz = (uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) |
+                           ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24);
+        uint16_t name_ln = (uint16_t)hdr[26] | ((uint16_t)hdr[27] << 8);
+        uint16_t xtra_ln = (uint16_t)hdr[28] | ((uint16_t)hdr[29] << 8);
+
+        int rlen = (name_ln < (uint16_t)(sizeof(ename) - 1)) ? (int)name_ln : (int)(sizeof(ename) - 1);
+        if (rlen > 0) {
+            if (hal_fs_read(fd, ename, (size_t)rlen) != rlen) break;
+            ename[rlen] = 0;
+        } else {
+            ename[0] = 0;
+        }
+
+        uint32_t data_off = pos + 30u + (uint32_t)name_ln + (uint32_t)xtra_ln;
+        if (ends_with_ci(ename, ".sinf") || contains_ci(ename, "SC_Info")) {
+            g->has_drm = 1;
+        } else if (ends_with_ci(ename, "manifest.plist") && method == 0 && comp_sz > 0 && comp_sz < 4096u) {
+            if (hal_fs_lseek(fd, (int)data_off, SEEK_SET) >= 0) {
+                int n = hal_fs_read(fd, bmp_row_buf, comp_sz);
+                if (n > 0) {
+                    bmp_row_buf[n < (int)sizeof(bmp_row_buf) ? n : (int)sizeof(bmp_row_buf) - 1] = 0;
+                    parse_manifest_buf((const char *)bmp_row_buf, g);
+                }
+            }
+        } else if (contains_ci(ename, "Executable/") && !ends_with_ci(ename, "/")) {
+            const char *sl = strrchr(ename, '/');
+            copy_trunc(g->exec_name, sl ? sl + 1 : ename, sizeof(g->exec_name));
+            if (method == 0 && comp_sz >= 4u) {
+                uint8_t mag[4] = {0};
+                if (hal_fs_lseek(fd, (int)data_off, SEEK_SET) >= 0 && hal_fs_read(fd, mag, 4) == 4) {
+                    if (mag[0] == 'E' && mag[1] == 'A' && mag[2] == 'P' && mag[3] == 'P')
+                        g->has_eapp = 1;
+                }
+            }
+        }
+
+        /* Advance safely to next local header (abort if data-descriptor comp_sz==0 on deflate) */
+        if (comp_sz == 0 && method != 0) break;
+        uint32_t next = data_off + comp_sz;
+        if (next <= pos) break;
+        pos = next;
+    }
+    hal_fs_close(fd);
+}
+
+/* Inspect an extracted Games_RO/<bundle> folder */
+static void inspect_ipg_dir(IpodGameEntry *g)
+{
+    char pbuf[192];
+    /* Try <dir>/manifest.plist */
+    copy_trunc(pbuf, g->path, sizeof(pbuf));
+    if (strlen(pbuf) + 16 < sizeof(pbuf)) {
+        strcat(pbuf, "/manifest.plist");
+        int n = hal_load_file_buf(pbuf, bmp_row_buf, (int)sizeof(bmp_row_buf) - 1);
+        if (n > 0) {
+            bmp_row_buf[n] = 0;
+            parse_manifest_buf((const char *)bmp_row_buf, g);
+        }
+    }
+    /* Check <dir>/Executable/ for EAPP magic or .sinf FairPlay ticket */
+    copy_trunc(pbuf, g->path, sizeof(pbuf));
+    if (strlen(pbuf) + 14 < sizeof(pbuf)) {
+        strcat(pbuf, "/Executable");
+        DIR *ed = opendir(pbuf);
+        if (ed) {
+            struct dirent *de;
+            while ((de = readdir(ed)) != NULL) {
+                if (!de->d_name[0] || de->d_name[0] == '.') continue;
+                if (ends_with_ci(de->d_name, ".sinf")) {
+                    g->has_drm = 1;
+                } else if (!g->exec_name[0]) {
+                    copy_trunc(g->exec_name, de->d_name, sizeof(g->exec_name));
+                    char ep[192];
+                    copy_trunc(ep, pbuf, sizeof(ep));
+                    if (strlen(ep) + 1 + strlen(de->d_name) < sizeof(ep)) {
+                        strcat(ep, "/"); strcat(ep, de->d_name);
+                        uint8_t mag[4] = {0};
+                        if (hal_load_file_buf(ep, mag, 4) == 4 &&
+                            mag[0] == 'E' && mag[1] == 'A' && mag[2] == 'P' && mag[3] == 'P')
+                            g->has_eapp = 1;
+                    }
+                }
+            }
+            closedir(ed);
+        }
+    }
+}
+
+int hal_scan_ipod_games(IpodGameEntry *games, int max_games)
+{
+    if (!g_storage_ok || !games || max_games <= 0) return 0;
+    int count = 0;
+    static const char *dirs[4] = {
+        "/iPod_Control/Games_RO",
+        "/iPod_Control/Games",
+        "/Games",
+        "/ROMs"
+    };
+    for (int di = 0; di < 4 && count < max_games; di++) {
+        DIR *d = opendir(dirs[di]);
+        if (!d) continue;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && count < max_games) {
+            const char *name = de->d_name;
+            if (!name[0] || name[0] == '.') continue;
+            struct dirinfo info = dir_get_info(d, de);
+            int is_dir = (info.attribute & ATTR_DIRECTORY) ? 1 : 0;
+            int is_ipg = (!is_dir && ends_with_ci(name, ".ipg"));
+            /* In Games_RO / iPod_Control/Games, accept extracted game bundle subdirectories too */
+            int is_bundle_dir = (is_dir && di < 2);
+            if (!is_ipg && !is_bundle_dir) continue;
+
+            IpodGameEntry *g = &games[count++];
+            memset(g, 0, sizeof(*g));
+            size_t dl = strlen(dirs[di]);
+            if (dl + 1 + strlen(name) + 1 >= sizeof(g->path)) { count--; continue; }
+            memcpy(g->path, dirs[di], dl);
+            g->path[dl] = '/';
+            strcpy(g->path + dl + 1, name);
+            copy_trunc(g->name, name, sizeof(g->name));
+            if (is_ipg) {
+                size_t nl = strlen(g->name);
+                if (nl > 4) g->name[nl - 4] = 0;
+            }
+            g->size   = (uint32_t)info.size;
+            g->is_dir = (uint8_t)is_dir;
+
+            if (is_ipg) inspect_ipg_zip(g);
+            else        inspect_ipg_dir(g);
+
+            g->native_match = match_native_ipod_game(g->name);
+            if (!g->native_match)
+                g->native_match = match_native_ipod_game(name);
+        }
+        closedir(d);
+    }
+    return count;
+}
+
 int hal_load_file_buf(const char *path, uint8_t *dst, int max_bytes)
 {
     int fd = hal_fs_open(path);
@@ -471,14 +713,14 @@ int hal_save_file_buf(const char *path, const uint8_t *src, int len)
 
 /* ---- Permanent FAT32 NAND Settings Persistence (/.rockbox/dark_classic.cfg) ---- */
 #define DCFG_MAGIC   0x47464344u /* "DCFG" */
-#define DCFG_VERSION 1u
+#define DCFG_VERSION 2u
 #define DCFG_PATH    "/.rockbox/dark_classic.cfg"
 
 typedef struct {
     uint32_t     magic;
     uint32_t     version;
     UserSettings cfg;
-    uint8_t      pad[40];
+    uint8_t      pad[38];
     uint32_t     crc32;
 } DiskSettingsBlob;
 
@@ -499,11 +741,23 @@ int hal_settings_load_disk(UserSettings *s)
     DiskSettingsBlob blob;
     int n = hal_load_file_buf(DCFG_PATH, (uint8_t *)&blob, (int)sizeof(blob));
     if (n != (int)sizeof(blob)) return -2;
-    if (blob.magic != DCFG_MAGIC || blob.version != DCFG_VERSION) return -3;
+    if (blob.magic != DCFG_MAGIC) return -3;
     uint32_t expect = cfg_crc32((const uint8_t *)&blob, sizeof(blob) - sizeof(uint32_t));
     if (blob.crc32 != expect) return -4;
-    *s = blob.cfg;
-    return 0;
+
+    if (blob.version == DCFG_VERSION) {
+        *s = blob.cfg;
+        return 0;
+    } else if (blob.version == 1u) {
+        /* Seamless upgrade from v1 dark_classic.cfg (preserves theme/accent/font/lang!) */
+        uint8_t prev_vb = s->verbose_boot;
+        uint8_t prev_pm = s->power_mode;
+        memcpy(s, &blob.cfg, 12); /* first 12 bytes identical to v1 UserSettings */
+        s->verbose_boot = prev_vb;
+        s->power_mode   = prev_pm;
+        return 0;
+    }
+    return -3;
 }
 
 int hal_settings_save_disk(const UserSettings *s)

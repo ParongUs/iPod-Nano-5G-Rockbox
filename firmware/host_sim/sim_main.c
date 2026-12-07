@@ -3,6 +3,8 @@
 #include <string.h>
 #include "hal.h"
 #include "ui_app.h"
+#include "vboot.h"
+#include "ipod_games.h"
 #include "games.h"
 #include "gfx.h"
 
@@ -16,6 +18,17 @@ void hal_reboot(void) {}
 void hal_power_off(void) {}
 void hal_irq_enable(void) {}
 void hal_irq_disable(void) {}
+int  hal_power_init(void) { return 1; }
+void hal_cpu_idle(int d) { (void)d; }
+void hal_power_set_cpu_level(int l, int u) { (void)l; (void)u; }
+void hal_power_get_info(uint16_t *mhz, uint8_t *wfi, uint16_t *mv) {
+    if (mhz) *mhz = 275;
+    if (wfi) *wfi = 1;
+    if (mv)  *mv  = 1200;
+}
+int  hal_boot_verbose_enabled(void) { return 1; }
+void hal_accel_set_power(int on) { (void)on; }
+void hal_audio_set_idle_power(int idle) { (void)idle; }
 void hal_lcd_present(void) {}
 void hal_lcd_blit_rect(int x0, int y0, int x1, int y1) { (void)x0;(void)y0;(void)x1;(void)y1; }
 void hal_lcd_present_slide(const uint16_t *o, const uint16_t *n, int sx, int d, int th) { (void)o;(void)n;(void)sx;(void)d;(void)th; }
@@ -33,6 +46,7 @@ void hal_settings_load(UserSettings *s) {
     s->brightness = 80; s->volume = 70; s->wheel_sens = 1;
     s->audio_out = AUDIO_OUT_AUTO; s->sleep_idx = 1; s->eq_preset = 0;
     s->lang = LANG_TR; s->font_size = 1; s->font_bold = 1; s->rotate_mode = 0;
+    s->verbose_boot = 1; s->power_mode = PWR_MODE_BALANCED;
 }
 void hal_settings_save(const UserSettings *s) { (void)s; }
 void hal_wheel_init(void) {}
@@ -54,7 +68,10 @@ int hal_scan_music(TrackInfo *tracks, int max_tracks, ArtistInfo *artists, int m
     };
     int n = (int)(sizeof(demo) / sizeof(demo[0]));
     for (int i = 0; i < n; i++) {
-        strcpy(tracks[i].path, "/iPod_Control/Music/demo.mp3");
+        if (i == 0)
+            strcpy(tracks[i].path, "C:/Users/Eymen/.gemini/antigravity/scratch/ipod-nano-5g/dark_classic/build/art_test/test_apic.mp3");
+        else
+            strcpy(tracks[i].path, "/iPod_Control/Music/demo.mp3");
         strcpy(tracks[i].title, demo[i][0]);
         strcpy(tracks[i].artist, demo[i][1]);
         strcpy(tracks[i].album, demo[i][2]);
@@ -91,6 +108,17 @@ int hal_scan_gba_roms(DiskWallpaper *roms, int max_roms) {
     if (max_roms < 2) return 0;
     strcpy(roms[0].path, "/Games/PokemonEmerald.gba"); strcpy(roms[0].name, "Pokemon Emerald");
     strcpy(roms[1].path, "/Games/MetroidZero.gba"); strcpy(roms[1].name, "Metroid Zero Mission");
+    return 2;
+}
+int hal_scan_ipod_games(IpodGameEntry *games, int max_games) {
+    if (max_games < 2) return 0;
+    memset(games, 0, sizeof(IpodGameEntry) * 2);
+    strcpy(games[0].path, "/Games/PacMan.ipg"); strcpy(games[0].name, "Pac-Man");
+    strcpy(games[0].game_id, "433333"); strcpy(games[0].exec_name, "PacMan.bin");
+    games[0].size = 3840000; games[0].has_drm = 1;
+    strcpy(games[1].path, "/Games/Vortex.ipg"); strcpy(games[1].name, "Vortex");
+    strcpy(games[1].game_id, "111111"); strcpy(games[1].exec_name, "Vortex.bin");
+    games[1].size = 2420000; games[1].has_eapp = 1; games[1].native_match = 1;
     return 2;
 }
 int hal_load_file_buf(const char *p, uint8_t *d, int m) { (void)p; (void)d; (void)m; return -1; }
@@ -169,25 +197,25 @@ int main(void)
 {
     ui_init();
     struct { ClassicScreen scr; int mode; int hi; int msel; int fsz; int fbold; int camv; int gb; const char *fn; } shots[] = {
-        /* Row 1: 2009 Skeuomorphic Split-Screen Main Menu Showcase */
-        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_01_main_music.ppm" },
-        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 2, 1, 1, 0, 0, "v2_02_main_cam.ppm" },
-        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 5, 1, 1, 0, 0, "v2_03_main_games.ppm" },
-        { CSCR_AI_MENU,     THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_04_main_clock.ppm" },
-        /* Row 2: Now Playing (Real Art + Bat%), Widescreen Landscape Now Playing, Cover Flow, USB Disk Mode */
-        { CSCR_NOW_PLAYING, THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_05_muzikler.ppm" },
-        { CSCR_NOW_PLAYING, THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 2, 0, "v2_06_caliyor.ppm" },
-        { CSCR_COVER_FLOW,  THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_07_coverflow.ppm" },
+        /* Row 1: Verbose Boot Console, Split Main Menu, Original iPod Games Menu, Vortex 360°! */
+        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 9, "v2_01_main_music.ppm" },
+        { CSCR_MAIN,        THEME_DARK_SLATE, HI_APPLE_BLUE, 4, 1, 1, 0, 0, "v2_02_main_cam.ppm" },
+        { CSCR_IPOD_GAMES,  THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_03_main_games.ppm" },
+        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 11, "v2_04_main_clock.ppm" },
+        /* Row 2: Klondike Solitaire, Accel Maze, Music Quiz, USB Disk Mode */
+        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 12, "v2_05_muzikler.ppm" },
+        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 13, "v2_06_caliyor.ppm" },
+        { CSCR_IPOD_PLAY,   THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 14, "v2_07_coverflow.ppm" },
         { CSCR_USB_DISK,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_08_camera_rec.ppm" },
-        /* Row 3: 2009 Classic Games Menu, GBA Portrait, GBA Landscape 360x240, Landscape Tetrix Cabinet! */
-        { CSCR_GAMES,       THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_09_games.ppm" },
-        { CSCR_GBA_PLAY,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 2, "v2_10_gb_menu.ppm" },
+        /* Row 3: Now Playing (Portrait), Cover Flow 3D, GBA Landscape 360x240, Games Hub */
+        { CSCR_NOW_PLAYING, THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_09_games.ppm" },
+        { CSCR_COVER_FLOW,  THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_10_gb_menu.ppm" },
         { CSCR_GBA_PLAY,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 2, 2, "v2_11_gb_live.ppm" },
-        { CSCR_GAMES,       THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 2, 3, "v2_12_settings.ppm" },
-        /* Row 4: Settings (Graphite), Settings (OLED Crimson), Classic Light 1:1, 2009 Apple Orb About */
-        { CSCR_SETTINGS,    THEME_DARK_SLATE, HI_GRAPHITE,   0, 0, 0, 0, 0, "v2_13_font_thin_sm.ppm" },
+        { CSCR_GAMES,       THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_12_settings.ppm" },
+        /* Row 4: Settings (Pil Tasarrufu + Verbose Boot), Settings OLED, SmolLM2 AI, About (WFI + Spk) */
+        { CSCR_SETTINGS,    THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_13_font_thin_sm.ppm" },
         { CSCR_SETTINGS,    THEME_OLED_BLACK, HI_CRIMSON,    0, 2, 1, 0, 0, "v2_14_font_bold_lg.ppm" },
-        { CSCR_MUSIC_MENU,  THEME_LIGHT_ORIG, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_15_light_orig.ppm" },
+        { CSCR_AI_MENU,     THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_15_light_orig.ppm" },
         { CSCR_ABOUT,       THEME_DARK_SLATE, HI_APPLE_BLUE, 0, 1, 1, 0, 0, "v2_16_about_orb.ppm" },
     };
     for (int i = 0; i < 16; i++) {
@@ -196,7 +224,13 @@ int main(void)
         ui_sim_set_main_sel(shots[i].msel);
         ui_sim_set_landscape(shots[i].camv == 2 ? 1 : 0);
         ui_sim_set_cam_video_demo(shots[i].camv == 1 ? 1 : 0);
-        if (shots[i].gb == 1) ui_sim_launch_gb_demo();
+        if (shots[i].gb == 9) {
+            vboot_render_sim_demo();
+            save_ppm(shots[i].fn);
+            continue;
+        } else if (shots[i].gb >= 11 && shots[i].gb <= 14) {
+            ui_sim_launch_ipod_game(shots[i].gb - 10);
+        } else if (shots[i].gb == 1) ui_sim_launch_gb_demo();
         else if (shots[i].gb == 2) ui_sim_launch_gba_demo();
         else if (shots[i].gb == 3) ui_sim_launch_arcade(GAME_ID_TETRIX);
         else if (shots[i].scr == CSCR_AI_CHAT)

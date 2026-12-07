@@ -46,6 +46,7 @@ static DmacLli dma_llis[RING_CHUNKS]              __attribute__((aligned(32)));
 static volatile uint32_t dma_played_chunks = 0;
 static uint32_t          dma_filled_chunks = 0;
 static int               g_audio_ready     = 0;
+static int               g_audio_idle_off  = 0;
 static int               g_dma_running     = 0;
 static int               g_cur_srate       = 44100;
 static int               g_volume          = 70;
@@ -231,10 +232,12 @@ static void audio_apply_volume_and_route(void)
     }
 
     /* Line-out -> Built-in Piezo Speaker Amp (LM48557) */
-    if (!want_spk || g_volume <= 0 || mp3_paused) {
+    if (!want_spk || g_volume <= 0 || mp3_paused || !mp3_playing) {
         codec_wr_pair(0x1C, 0xC4u, 0xC4u);
         if (g_spk_inited) spk_cmd(0x02); /* muted shutdown */
     } else {
+        /* Re-assert speaker enable GPIO 14.3 if powered down during idle */
+        GPIOCMD = GPIO_PIN(14, 3) | 0xFu;
         spk_init();
         /* Ensure CS42L58 Line-Out mixer & digital PCM path (0x12/0x13/0x18/0x19) are UNMUTED! */
         codec_wr(0x12, 0x00u);
@@ -404,6 +407,27 @@ int hal_audio_init(void)
 }
 
 int hal_audio_ready(void) { return g_audio_ready; }
+
+void hal_audio_set_idle_power(int idle)
+{
+    if (!g_audio_ready) return;
+    if (idle && !mp3_playing) {
+        if (g_audio_idle_off) return;
+        g_audio_idle_off = 1;
+        /* Power down CS42L58 HP + Line output amps & LM48557 boost pin when idle */
+        codec_wr_pair(0x1A, 0xC4u, 0xC4u);
+        codec_wr_pair(0x1C, 0xC4u, 0xC4u);
+        codec_wr(0x03, 0xFFu);
+        if (g_spk_inited) {
+            spk_cmd(0x02);
+            GPIOCMD = GPIO_PIN(14, 3) | 0xEu; /* drop speaker boost pin to save standby mA */
+            g_spk_inited = 0;                 /* cleanly re-init on next playback */
+        }
+    } else if (!idle && g_audio_idle_off) {
+        g_audio_idle_off = 0;
+        audio_apply_volume_and_route();
+    }
+}
 
 void hal_audio_set_volume(int percent)
 {
@@ -639,6 +663,7 @@ int hal_audio_play_file(const char *path, uint32_t file_size)
 
     mp3_skip_id3v2();
     mp3_playing = 1;
+    g_audio_idle_off = 0;
 
     /* Pre-start DMA with silence, then immediately fill ring via service */
     dma_start();
@@ -655,6 +680,7 @@ void hal_audio_pause(int paused)
         hal_dcache_clean(pcm_ring, sizeof(pcm_ring));
         memset(g_spectrum, 0, sizeof(g_spectrum));
     } else if (g_dma_running) {
+        g_audio_idle_off = 0;
         /* Snap write cursor to DMA cursor so resume starts immediately without lag */
         dma_filled_chunks = dma_played_chunks;
     }

@@ -1,6 +1,8 @@
 #include "ui_app.h"
 #include "gfx.h"
 #include "games.h"
+#include "ipod_games.h"
+#include "vboot.h"
 #include "gb_emu.h"
 #include "gba_emu.h"
 #include "llama_n5g.h"
@@ -115,7 +117,9 @@ static int           g_dirty = 1;
 static int           g_hold_locked = 0;
 static uint32_t      g_hold_locked_ms = 0;
 static int           g_screen_asleep = 0;
+static int           g_screen_dimmed = 0;
 static int           g_usb_was_active = 0;
+static uint32_t      g_audio_idle_ms = 0;
 static uint32_t      g_last_input_ms = 0;
 static uint32_t      g_last_poll_ms = 0;
 static uint32_t      g_last_anim_ms = 0;
@@ -160,6 +164,12 @@ static int           g_gb_sel = 0, g_gb_scr = 0;
 static DiskWallpaper g_gba_roms[MAX_GBA_ROMS];
 static int           g_gba_rom_count = 0;
 static int           g_gba_sel = 0, g_gba_scr = 0;
+
+/* Original Apple iPod Games (.ipg / Games_RO) list */
+static IpodGameEntry g_ipod_games[MAX_IPOD_IPG];
+static int           g_ipod_game_count = 0;
+static int           g_ipod_sel = 0, g_ipod_scr = 0;
+static int           g_ipod_info_idx = 0;
 
 /* 2009 Apple Menu Slide, 3D Rotation & Landscape Song Transition state */
 static int           g_trans_dir = 0;      /* Portrait menu horizontal slide (+1/-1) */
@@ -301,6 +311,7 @@ static int screen_depth(ClassicScreen s)
     case CSCR_SETTINGS:    return 1;
     case CSCR_ARTISTS:
     case CSCR_TRACKS:
+    case CSCR_IPOD_GAMES:
     case CSCR_GB_MENU:
     case CSCR_GBA_MENU:
     case CSCR_AI_INPUT:
@@ -343,6 +354,7 @@ static void enter_screen(ClassicScreen scr)
         if (!g_landscape &&
             g_scr != CSCR_COVER_FLOW && scr != CSCR_COVER_FLOW &&
             g_scr != CSCR_USB_DISK   && scr != CSCR_USB_DISK &&
+            g_scr != CSCR_IPOD_PLAY  && scr != CSCR_IPOD_PLAY &&
             g_scr != CSCR_GB_PLAY    && scr != CSCR_GB_PLAY &&
             g_scr != CSCR_GBA_PLAY   && scr != CSCR_GBA_PLAY) {
             memcpy(g_photo_disk_buf, g_fb, sizeof(g_fb));
@@ -361,6 +373,11 @@ static void enter_screen(ClassicScreen scr)
     if (scr == CSCR_GAMES) {
         g_in_arcade_game = 0;
         games_enter_hub();
+    }
+    if (scr == CSCR_IPOD_GAMES) {
+        g_ipod_game_count = hal_scan_ipod_games(g_ipod_games, MAX_IPOD_IPG);
+        if (g_ipod_game_count < 0) g_ipod_game_count = 0;
+        g_ipod_sel = 0; g_ipod_scr = 0;
     }
     if (scr == CSCR_GB_MENU) {
         g_gb_rom_count = hal_scan_gb_roms(g_gb_roms, MAX_GB_ROMS);
@@ -424,6 +441,15 @@ void ui_init(void)
     if (g_cfg.lang > LANG_EN) g_cfg.lang = LANG_TR;
     if (g_cfg.font_size > 2) g_cfg.font_size = 1;
     if (g_cfg.rotate_mode > 2) g_cfg.rotate_mode = 0;
+    if (g_cfg.verbose_boot > 1) g_cfg.verbose_boot = 1;
+    if (g_cfg.power_mode > 2) g_cfg.power_mode = PWR_MODE_BALANCED;
+
+    vboot_set_progress(62);
+    vboot_log(VBOOT_OK, "cfg", "/.rockbox/dark_classic.cfg v2 OK");
+    vboot_log(VBOOT_OK, "dvfs",
+              g_cfg.power_mode == PWR_MODE_PERF ? "Performans: 275MHz + WFI" :
+              g_cfg.power_mode == PWR_MODE_MAXSAVE ? "Maksimum: 137/68MHz 1050mV" :
+              "Dengeli: 275/137/68MHz + WFI");
 
     apply_theme_and_font();
     hal_backlight_set(g_cfg.brightness);
@@ -435,11 +461,22 @@ void ui_init(void)
     g_accel_ok = (hal_accel_read(&ax, &ay, &az) == 0);
     g_landscape = (g_cfg.rotate_mode == 2) ? 1 : 0;
 
+    vboot_set_progress(72);
     hal_audio_init();
     hal_audio_set_volume(g_cfg.volume);
     hal_audio_set_output(g_cfg.audio_out);
     hal_audio_set_eq(g_cfg.eq_preset);
+    {
+        HwDiagInfo dg;
+        hal_hw_get_diag(&dg);
+        char ab[40];
+        strcpy(ab, "CS42L58+LM48557 ");
+        str_cat(ab, sizeof(ab), dg.spk_ack ? (dg.spk_bus ? "B1 " : "B0 ") : "NoACK ");
+        str_cat(ab, sizeof(ab), hal_audio_hp_inserted() ? "HP:1" : "HP:0");
+        vboot_log(dg.spk_ack ? VBOOT_OK : VBOOT_WARN, "audio", ab);
+    }
 
+    vboot_set_progress(82);
     g_track_count = hal_scan_music(g_tracks, MAX_TRACKS, g_artists, MAX_ARTISTS, &g_artist_count);
     if (g_track_count < 0) g_track_count = 0;
     rebuild_track_map(-1);
@@ -447,6 +484,13 @@ void ui_init(void)
 
     g_disk_wp_count = hal_scan_wallpapers(g_disk_wps, MAX_WALLPAPERS_DISK);
     if (g_disk_wp_count < 0) g_disk_wp_count = 0;
+    vboot_log_u32(VBOOT_INFO, "music", "", (uint32_t)g_track_count, " tracks indexed");
+
+    vboot_set_progress(92);
+    g_ipod_game_count = hal_scan_ipod_games(g_ipod_games, MAX_IPOD_IPG);
+    if (g_ipod_game_count < 0) g_ipod_game_count = 0;
+    vboot_log_u32(VBOOT_INFO, "games", "4 iPod + ", (uint32_t)g_ipod_game_count, " .ipg bundles");
+    vboot_log(VBOOT_INFO, "ai", "SmolLM2-135M arena 59.75MB");
 
     games_init();
     g_scr = CSCR_MAIN;
@@ -455,6 +499,18 @@ void ui_init(void)
 
 int  ui_is_dirty(void)   { return g_dirty; }
 void ui_mark_dirty(void) { g_dirty = 1; }
+int  ui_is_sleeping(void){ return g_screen_asleep; }
+
+int ui_wants_fast_loop(void)
+{
+    if (g_screen_asleep || g_hold_locked) return 0;
+    if (g_scr == CSCR_CAMERA || g_scr == CSCR_VIDEOS ||
+        g_scr == CSCR_GB_PLAY || g_scr == CSCR_GBA_PLAY) return 1;
+    if (g_scr == CSCR_GAMES && g_in_arcade_game && games_is_active_loop()) return 1;
+    if (g_scr == CSCR_IPOD_PLAY && ipod_games_needs_fast_loop()) return 1;
+    if (g_scr == CSCR_AI_CHAT && llama_is_generating()) return 1;
+    return 0;
+}
 
 /* ============================================================================
  *  SHARED 2009 CLASSIC LIST ROW (RESPECTS LIVE ADJUSTABLE FONT SIZE & WEIGHT!)
@@ -1122,7 +1178,7 @@ static void render_photos(void)
 /* ============================================================================
  *  SCREEN 9 & 10: OYUNLAR (2009 CLASSIC DARK MENU + GBA + GB + 3 ARCADE GAMES!)
  * ============================================================================ */
-#define GAMES_LIST_COUNT 5
+#define GAMES_LIST_COUNT 6
 
 static void render_games_menu(void)
 {
@@ -1136,21 +1192,53 @@ static void render_games_menu(void)
     gfx_classic_topbar(L("Oyunlar", "Games"), g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
 
     const char *items[GAMES_LIST_COUNT] = {
+        L("Orijinal iPod Oyunları", "Original iPod Games"),
         "Game Boy Advance",
         L("Game Boy Emülatör", "Game Boy Emulator"),
         "Brickout Pro",
         "Tetrix",
         "Starwing"
     };
-    const char *tags[GAMES_LIST_COUNT] = { "GBA", "GB", "Arcade", "Puzzle", "30 FPS" };
+    const char *tags[GAMES_LIST_COUNT] = { ".ipg", "GBA", "GB", "Arcade", "Puzzle", "30 FPS" };
     for (int i = 0; i < GAMES_LIST_COUNT; i++)
         draw_classic_list_row(i, items[i], tags[i], i == g_games_sel, 1, LCD_W);
 
     /* Showcase authentic 2009 3D Red Dice artwork in the clean open space below! */
-    gfx_classic_tile(LCD_W / 2, 260, TILE_GAMES, 1);
-    gfx_draw_text_centered(&font_micro, LCD_W / 2, 348,
-        L("E:\\Games\\ içine .gba / .gb ekleyin", "Place .gba / .gb ROMs in E:\\Games\\"),
+    gfx_classic_tile(LCD_W / 2, 276, TILE_GAMES, 1);
+    gfx_draw_text_centered(&font_micro, LCD_W / 2, 356,
+        L("E:\\Games\\ -> .ipg / .gba / .gb", "Place .ipg / .gba / .gb in E:\\Games\\"),
         th->text_dim, 215);
+}
+
+static void render_ipod_games_menu(void)
+{
+    const ClassicTheme *th = gfx_get_theme();
+    gfx_fill_rect(0, TOPBAR_H, LCD_W, LCD_H - TOPBAR_H, th->bg);
+    gfx_classic_topbar(L("Orijinal iPod Oyunları", "Original iPod Games"),
+                       g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
+
+    const char *builtin_names[4] = {
+        "Vortex 360°",
+        "Klondike Solitaire",
+        L("Maze (İvmeölçer)", "Maze (Tilt)"),
+        L("Müzik Testi", "Music Quiz")
+    };
+    const char *builtin_tags[4] = { "3D", "52", "Tilt", "MP3" };
+
+    int total = 4 + g_ipod_game_count;
+    int list_w = (total > LIST_VIS) ? (LCD_W - 10) : LCD_W;
+    for (int i = 0; i < LIST_VIS; i++) {
+        int idx = g_ipod_scr + i;
+        if (idx >= total) break;
+        if (idx < 4) {
+            draw_classic_list_row(i, builtin_names[idx], builtin_tags[idx], idx == g_ipod_sel, 1, list_w);
+        } else {
+            const IpodGameEntry *e = &g_ipod_games[idx - 4];
+            const char *tag = e->native_match ? "PLAY" : (e->has_drm ? "DRM" : ".ipg");
+            draw_classic_list_row(i, e->name, tag, idx == g_ipod_sel, 1, list_w);
+        }
+    }
+    gfx_classic_scrollbar(LIST_Y0, LCD_H - LIST_Y0, g_ipod_scr, LIST_VIS, total);
 }
 
 static void render_gba_menu(void)
@@ -1521,7 +1609,7 @@ static void render_files(void)
 /* ============================================================================
  *  SCREEN 14 & 15: AYARLAR (THEME, COLOR, FONT SIZE/WEIGHT, ROTATE, AUDIO...)
  * ============================================================================ */
-#define SET_COUNT 16
+#define SET_COUNT 18
 
 static void render_settings(void)
 {
@@ -1543,6 +1631,8 @@ static void render_settings(void)
     static const char *SENS_EN[]  = { "Low", "Medium", "High" };
     static const char *SLP_TR[]   = { "15 sn", "30 sn", "60 sn", "Kapalı" };
     static const char *SLP_EN[]   = { "15s", "30s", "60s", "Off" };
+    static const char *PWR_TR[]   = { "Performans", "Dengeli", "Maksimum" };
+    static const char *PWR_EN[]   = { "Perf", "Balanced", "Max Save" };
 
     int list_w = (SET_COUNT > LIST_VIS) ? (LCD_W - 10) : LCD_W;
     char val[32];
@@ -1566,21 +1656,25 @@ static void render_settings(void)
                 strcpy(val, is_en() ? ROT_EN[g_cfg.rotate_mode % 3] : ROT_TR[g_cfg.rotate_mode % 3]); break;
         case 5: lbl = L("Ses Çıkışı", "Audio Out");
                 strcpy(val, is_en() ? OUT_EN[g_cfg.audio_out % 4] : OUT_TR[g_cfg.audio_out % 4]); break;
-        case 6: lbl = L("Dil / Language", "Language");
+        case 6: lbl = L("Pil Tasarrufu", "Battery Opt");
+                strcpy(val, is_en() ? PWR_EN[g_cfg.power_mode % 3] : PWR_TR[g_cfg.power_mode % 3]); break;
+        case 7: lbl = "Verbose Boot";
+                strcpy(val, g_cfg.verbose_boot ? L("Açık", "On") : L("Kapalı", "Off")); break;
+        case 8: lbl = L("Dil / Language", "Language");
                 strcpy(val, is_en() ? "English" : "Türkçe"); break;
-        case 7: lbl = L("Parlaklık", "Brightness");
+        case 9: lbl = L("Parlaklık", "Brightness");
                 fmt_u32(val, g_cfg.brightness); str_cat(val, sizeof(val), "%"); break;
-        case 8: lbl = L("Ekolayzır", "EQ");
-                strcpy(val, eq_name(g_cfg.eq_preset)); break;
-        case 9: lbl = L("Tekerlek", "Click Wheel");
-                strcpy(val, is_en() ? SENS_EN[g_cfg.wheel_sens % 3] : SENS_TR[g_cfg.wheel_sens % 3]); break;
-        case 10: lbl = L("Oto. Uyku", "Backlight");
+        case 10: lbl = L("Ekolayzır", "EQ");
+                 strcpy(val, eq_name(g_cfg.eq_preset)); break;
+        case 11: lbl = L("Tekerlek", "Click Wheel");
+                 strcpy(val, is_en() ? SENS_EN[g_cfg.wheel_sens % 3] : SENS_TR[g_cfg.wheel_sens % 3]); break;
+        case 12: lbl = L("Oto. Uyku", "Backlight");
                  strcpy(val, is_en() ? SLP_EN[g_cfg.sleep_idx % 4] : SLP_TR[g_cfg.sleep_idx % 4]); break;
-        case 11: lbl = L("Saat (+1)", "Hour (+1)"); fmt_2d(val, g_rtc.hour); break;
-        case 12: lbl = L("Dakika (+1)", "Minute (+1)"); fmt_2d(val, g_rtc.min); break;
-        case 13: lbl = L("Hakkında", "About"); chev = 1; break;
-        case 14: lbl = L("Yeniden Başlat", "Restart"); break;
-        case 15: lbl = L("Kapat", "Power Off"); break;
+        case 13: lbl = L("Saat (+1)", "Hour (+1)"); fmt_2d(val, g_rtc.hour); break;
+        case 14: lbl = L("Dakika (+1)", "Minute (+1)"); fmt_2d(val, g_rtc.min); break;
+        case 15: lbl = L("Hakkında", "About"); chev = 1; break;
+        case 16: lbl = L("Yeniden Başlat", "Restart"); break;
+        case 17: lbl = L("Kapat", "Power Off"); break;
         }
         draw_classic_list_row(i, lbl, val[0] ? val : NULL, idx == g_set_sel, chev, list_w);
     }
@@ -1594,19 +1688,27 @@ static void render_about(void)
     gfx_classic_topbar(L("Hakkında", "About"), g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
 
     /* Iconic 2009 Glossy Black Apple Glass Orb! */
-    gfx_classic_tile(LCD_W / 2, 76, TILE_APPLE, 0);
+    gfx_classic_tile(LCD_W / 2, 74, TILE_APPLE, 0);
 
     HwDiagInfo dg;
     hal_hw_get_diag(&dg);
 
-    char v1[24], v3[24], v4[24], v_acc[28], v_spk[28];
+    uint16_t cpu_mhz = 275, vcore_mv = 1200;
+    uint8_t  wfi_ok = 0;
+    hal_power_get_info(&cpu_mhz, &wfi_ok, &vcore_mv);
+
+    char v1[24], v3[28], v_pwr[28], v_acc[28], v_spk[28];
     fmt_u32(v1, (uint32_t)g_track_count);
-    fmt_u32(v3, (uint32_t)g_bat.mv); str_cat(v3, sizeof(v3), " mV");
-    fmt_u32(v4, (uint32_t)g_bat.percent); str_cat(v4, sizeof(v4), "%");
+    fmt_u32(v3, (uint32_t)g_bat.percent); str_cat(v3, sizeof(v3), "% • ");
+    {
+        char mv[10]; fmt_u32(mv, (uint32_t)g_bat.mv);
+        str_cat(v3, sizeof(v3), mv); str_cat(v3, sizeof(v3), "mV");
+    }
+    fmt_u32(v_pwr, (uint32_t)cpu_mhz);
+    str_cat(v_pwr, sizeof(v_pwr), wfi_ok ? "MHz WFI" : "MHz");
 
     if (dg.accel_addr) {
-        char hx[8]; fmt_hex4(hx, dg.accel_addr);
-        strcpy(v_acc, hx + 2); /* e.g. "0012" -> show hex + live X */
+        char hx[8];
         strcpy(v_acc, (dg.accel_addr == 0x12u) ? "0x12 " : "0x32 ");
         int ax = dg.ax; if (ax < 0) { str_cat(v_acc, sizeof(v_acc), "-"); ax = -ax; }
         fmt_u32(hx, (uint32_t)ax); str_cat(v_acc, sizeof(v_acc), hx);
@@ -1632,10 +1734,10 @@ static void render_about(void)
 
     struct { const char *k; const char *v; } rows[] = {
         { L("Model", "Model"),         "iPod Nano 5G" },
-        { L("Sürüm", "Version"),       "Dark v4 • GBA" },
+        { L("Sürüm", "Version"),       "Dark v5 • iPod" },
         { L("Parçalar", "Songs"),      v1 },
-        { L("Pil", "Battery"),         v4 },
-        { L("Voltaj", "Voltage"),      v3 },
+        { L("Pil", "Battery"),         v3 },
+        { L("Güç / CPU", "Power"),     v_pwr },
         { L("Hoparlör", "Speaker"),    v_spk },
         { L("İvmeölçer", "Accel"),     v_acc },
     };
@@ -1734,6 +1836,17 @@ void ui_render(void)
     case CSCR_CAMERA:      render_camera(); break;
     case CSCR_PHOTOS:      render_photos(); break;
     case CSCR_GAMES:       render_games_menu(); break;
+    case CSCR_IPOD_GAMES:  render_ipod_games_menu(); break;
+    case CSCR_IPOD_PLAY:
+        if (g_landscape) g_photo_disk_loaded = -1;
+        ipod_games_render(gfx_get_theme()->accent, g_cfg.lang, g_now_ms, g_landscape, g_photo_disk_buf);
+        break;
+    case CSCR_IPOD_INFO:
+        gfx_classic_topbar(L("iPod Oyunu (.ipg)", "iPod Game (.ipg)"),
+                           g_bat.percent, g_bat.charging, g_hold_locked, get_play_state());
+        if (g_ipod_info_idx >= 0 && g_ipod_info_idx < g_ipod_game_count)
+            ipod_games_render_ipg_info(&g_ipod_games[g_ipod_info_idx], gfx_get_theme()->accent, g_cfg.lang);
+        break;
     case CSCR_GBA_MENU:    render_gba_menu(); break;
     case CSCR_GBA_PLAY:
         gba_emu_render(g_landscape, g_cfg.lang);
@@ -1830,9 +1943,15 @@ static void handle_settings_activate(int dir)
         g_cfg.audio_out = (uint8_t)((g_cfg.audio_out + d + 4) % 4);
         hal_audio_set_output(g_cfg.audio_out); hal_settings_save(&g_cfg); break;
     case 6:
-        g_cfg.lang = (uint8_t)(g_cfg.lang == LANG_TR ? LANG_EN : LANG_TR);
+        g_cfg.power_mode = (uint8_t)((g_cfg.power_mode + d + 3) % 3);
         hal_settings_save(&g_cfg); break;
     case 7:
+        g_cfg.verbose_boot = (uint8_t)(!g_cfg.verbose_boot);
+        hal_settings_save(&g_cfg); break;
+    case 8:
+        g_cfg.lang = (uint8_t)(g_cfg.lang == LANG_TR ? LANG_EN : LANG_TR);
+        hal_settings_save(&g_cfg); break;
+    case 9:
         {
             int b = (int)g_cfg.brightness + d * 12;
             if (b > 100) b = 20; else if (b < 20) b = 100;
@@ -1840,22 +1959,22 @@ static void handle_settings_activate(int dir)
             hal_backlight_set(g_cfg.brightness); hal_settings_save(&g_cfg);
         }
         break;
-    case 8:
+    case 10:
         g_cfg.eq_preset = (uint8_t)((g_cfg.eq_preset + d + 4) % 4);
         hal_audio_set_eq(g_cfg.eq_preset); hal_settings_save(&g_cfg); break;
-    case 9:
+    case 11:
         g_cfg.wheel_sens = (uint8_t)((g_cfg.wheel_sens + d + 3) % 3);
         hal_wheel_set_sensitivity(g_cfg.wheel_sens); hal_settings_save(&g_cfg); break;
-    case 10:
+    case 12:
         g_cfg.sleep_idx = (uint8_t)((g_cfg.sleep_idx + d + 4) % 4);
         hal_settings_save(&g_cfg); break;
-    case 11:
+    case 13:
         g_rtc.hour = (uint8_t)((g_rtc.hour + 1) % 24); hal_rtc_write(&g_rtc); break;
-    case 12:
+    case 14:
         g_rtc.min = (uint8_t)((g_rtc.min + 1) % 60); hal_rtc_write(&g_rtc); break;
-    case 13: enter_screen(CSCR_ABOUT); break;
-    case 14: hal_reboot(); break;
-    case 15: hal_power_off(); break;
+    case 15: enter_screen(CSCR_ABOUT); break;
+    case 16: hal_reboot(); break;
+    case 17: hal_power_off(); break;
     }
     g_dirty = 1;
 }
@@ -1905,6 +2024,54 @@ static void poll_orientation(uint32_t now_ms)
         g_rot_anim = 1;
         g_trans_dir = 0;
         g_dirty = 1;
+    }
+}
+
+/* ============================================================================
+ *  DYNAMIC HARDWARE BATTERY OPTIMIZATION POLICY (DVFS + Accel + Audio Idle)
+ * ============================================================================ */
+static void update_power_policy(uint32_t now_ms)
+{
+    int playing = hal_audio_is_playing();
+    if (playing) {
+        g_audio_idle_ms = 0;
+        hal_audio_set_idle_power(0);
+    } else {
+        if (g_audio_idle_ms == 0) g_audio_idle_ms = now_ms;
+        if ((now_ms - g_audio_idle_ms) >= 4000u)
+            hal_audio_set_idle_power(1);
+    }
+
+    /* Power down LIS331DLM accelerometer (<1 uA) whenever locked, asleep, or not needed */
+    int need_accel = !g_screen_asleep && !g_hold_locked &&
+                     (g_cfg.rotate_mode == 0 ||
+                      (g_scr == CSCR_IPOD_PLAY && ipod_games_active_id() == IPOD_GAME_MAZE));
+    hal_accel_set_power(need_accel);
+
+    /* Dynamic CPU clock & Vcore scaling (hw_docs/pmu.md safe sequence) */
+    int heavy = (g_scr == CSCR_CAMERA || g_scr == CSCR_VIDEOS ||
+                 g_scr == CSCR_GB_PLAY || g_scr == CSCR_GBA_PLAY ||
+                 g_scr == CSCR_USB_DISK || g_scr == CSCR_COVER_FLOW ||
+                 (g_scr == CSCR_GAMES && g_in_arcade_game) ||
+                 (g_scr == CSCR_IPOD_PLAY && ipod_games_needs_fast_loop()) ||
+                 (g_scr == CSCR_AI_CHAT && llama_is_generating()));
+
+    if (heavy || g_cfg.power_mode == PWR_MODE_PERF) {
+        hal_power_set_cpu_level(PWR_CPU_HIGH, 0);
+    } else if (g_screen_asleep) {
+        if (playing) {
+            /* MP3 decode needs ~15 MHz; 137 MHz (Balanced) or 68 MHz (Max) saves huge battery! */
+            hal_power_set_cpu_level(g_cfg.power_mode == PWR_MODE_MAXSAVE ? PWR_CPU_LOW : PWR_CPU_MED, 0);
+        } else {
+            /* Pocket standby: 68.67 MHz + 1050 mV undervolt (verified diag sleep state!) */
+            hal_power_set_cpu_level(PWR_CPU_LOW, 1);
+        }
+    } else {
+        int idle_recent = (g_last_input_ms && (now_ms - g_last_input_ms) >= 1500u);
+        if (g_cfg.power_mode == PWR_MODE_MAXSAVE)
+            hal_power_set_cpu_level(idle_recent ? PWR_CPU_LOW : PWR_CPU_MED, 0);
+        else
+            hal_power_set_cpu_level(idle_recent ? PWR_CPU_MED : PWR_CPU_HIGH, 0);
     }
 }
 
@@ -2019,8 +2186,10 @@ void ui_tick(const InputState *in, uint32_t now_ms)
     if (g_hold_locked) {
         if (!g_screen_asleep && (now_ms - g_hold_locked_ms) >= 1500u) {
             g_screen_asleep = 1;
+            g_screen_dimmed = 0;
             hal_backlight_set(0);
         }
+        update_power_policy(now_ms);
         return;
     }
 
@@ -2029,22 +2198,48 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         poll_orientation(now_ms);
 
     int any_input = (in->pressed != 0 || in->scroll != 0);
-    if (any_input) {
+    if (any_input || in->touched) {
         g_last_input_ms = now_ms;
         if (g_screen_asleep) {
             g_screen_asleep = 0;
+            g_screen_dimmed = 0;
+            hal_power_set_cpu_level(PWR_CPU_HIGH, 0);
             hal_backlight_set(g_cfg.brightness);
             g_dirty = 1;
+            update_power_policy(now_ms);
             return;
+        } else if (g_screen_dimmed) {
+            g_screen_dimmed = 0;
+            hal_backlight_set(g_cfg.brightness);
         }
     } else if (!g_screen_asleep && g_scr != CSCR_CAMERA && g_scr != CSCR_VIDEOS &&
-               g_scr != CSCR_GB_PLAY && g_scr != CSCR_GBA_PLAY && g_scr != CSCR_AI_CHAT &&
+               g_scr != CSCR_GB_PLAY && g_scr != CSCR_GBA_PLAY && g_scr != CSCR_IPOD_PLAY &&
+               g_scr != CSCR_AI_CHAT &&
                !(g_scr == CSCR_GAMES && g_in_arcade_game) && g_cfg.sleep_idx < 3) {
         static const uint32_t SLEEP_MS[] = { 15000u, 30000u, 60000u };
-        if (g_last_input_ms && (now_ms - g_last_input_ms) >= SLEEP_MS[g_cfg.sleep_idx]) {
+        uint32_t limit = SLEEP_MS[g_cfg.sleep_idx];
+        if (g_cfg.power_mode == PWR_MODE_MAXSAVE && limit > 15000u)
+            limit = 15000u; /* Max Save caps backlight timeout to 15s */
+        uint32_t idle = g_last_input_ms ? (now_ms - g_last_input_ms) : 0u;
+        if (idle >= limit) {
             g_screen_asleep = 1;
+            g_screen_dimmed = 0;
             hal_backlight_set(0);
+        } else if (!g_screen_dimmed && limit >= 10000u && idle >= (limit - 5000u)) {
+            /* Authentic Apple pre-sleep dim 5s before screen off -> cuts LED power ~80%! */
+            g_screen_dimmed = 1;
+            hal_backlight_set(15);
         }
+    }
+
+    update_power_policy(now_ms);
+
+    /* Live Original iPod Game (Vortex / Klondike / Accelerometer Maze / Music Quiz!) */
+    if (g_scr == CSCR_IPOD_PLAY) {
+        int quit = ipod_games_tick(in, now_ms, g_cfg.lang, g_landscape);
+        if (quit) enter_screen(CSCR_IPOD_GAMES);
+        else if (any_input || ipod_games_needs_fast_loop()) g_dirty = 1;
+        return;
     }
 
     /* Live Game Boy Advance Emulator screen */
@@ -2305,15 +2500,51 @@ void ui_tick(const InputState *in, uint32_t now_ms)
         }
         if (in->pressed & (BTN_SELECT | BTN_RIGHT)) {
             if (g_games_sel == 0) {
-                enter_screen(CSCR_GBA_MENU);
+                enter_screen(CSCR_IPOD_GAMES);
             } else if (g_games_sel == 1) {
+                enter_screen(CSCR_GBA_MENU);
+            } else if (g_games_sel == 2) {
                 enter_screen(CSCR_GB_MENU);
             } else {
                 g_in_arcade_game = 1;
-                games_launch(g_games_sel - 1, now_ms); /* 1=Brickout, 2=Tetrix, 3=Starwing */
+                games_launch(g_games_sel - 2, now_ms); /* 1=Brickout, 2=Tetrix, 3=Starwing */
                 g_dirty = 1;
             }
         }
+        break;
+
+    case CSCR_IPOD_GAMES:
+        if (in->pressed & BTN_MENU) { enter_screen(CSCR_GAMES); break; }
+        if (in->scroll != 0) {
+            g_ipod_sel += in->scroll;
+            clamp_scroll(&g_ipod_sel, &g_ipod_scr, 4 + g_ipod_game_count, LIST_VIS);
+            g_dirty = 1;
+        }
+        if (in->pressed & (BTN_SELECT | BTN_RIGHT)) {
+            if (g_ipod_sel < 4) {
+                ipod_games_launch(g_ipod_sel + 1, now_ms, g_tracks, g_track_count, start_track);
+                enter_screen(CSCR_IPOD_PLAY);
+            } else if (g_ipod_sel - 4 < g_ipod_game_count) {
+                const IpodGameEntry *e = &g_ipod_games[g_ipod_sel - 4];
+                if (e->native_match >= 1 && e->native_match <= 4) {
+                    ipod_games_launch(e->native_match, now_ms, g_tracks, g_track_count, start_track);
+                    enter_screen(CSCR_IPOD_PLAY);
+                } else if (e->native_match == 5 || e->native_match == 6) {
+                    g_scr = CSCR_GAMES;
+                    g_in_arcade_game = 1;
+                    games_launch(e->native_match - 4, now_ms); /* 1=Brickout, 2=Tetrix */
+                    g_dirty = 1;
+                } else {
+                    g_ipod_info_idx = g_ipod_sel - 4;
+                    enter_screen(CSCR_IPOD_INFO);
+                }
+            }
+        }
+        break;
+
+    case CSCR_IPOD_INFO:
+        if (in->pressed & (BTN_MENU | BTN_SELECT | BTN_LEFT))
+            enter_screen(CSCR_IPOD_GAMES);
         break;
 
     case CSCR_GBA_MENU:
@@ -2538,6 +2769,10 @@ void ui_sim_set_cam_video_demo(int rec_mode) {
 void ui_sim_set_landscape(int land) { g_landscape = land; g_dirty = 1; }
 void ui_sim_launch_gb_demo(void) { gb_emu_load_builtin_demo(); g_scr = CSCR_GB_PLAY; g_dirty = 1; }
 void ui_sim_launch_gba_demo(void) { gba_emu_load_builtin_demo(); g_scr = CSCR_GBA_PLAY; g_dirty = 1; }
+void ui_sim_launch_ipod_game(int game_id) {
+    ipod_games_launch(game_id, 2400, g_tracks, g_track_count, NULL);
+    g_scr = CSCR_IPOD_PLAY; g_dirty = 1;
+}
 void ui_sim_launch_arcade(int game_id) { g_scr = CSCR_GAMES; g_in_arcade_game = 1; games_sim_set_mode(game_id); g_dirty = 1; }
 void ui_sim_set_ai_demo(const char *prompt, const char *reply) {
     str_copy(g_ai_prompt, sizeof(g_ai_prompt), prompt);

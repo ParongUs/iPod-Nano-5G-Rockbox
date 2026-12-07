@@ -49,7 +49,16 @@ typedef struct {
 #define LANG_TR 0
 #define LANG_EN 1
 
-/* ---- Persistent Settings (stored safely in PMU scratch regs 0x60..0x62 or RAM) ---- */
+/* ---- Power Optimization Profiles ---- */
+#define PWR_MODE_PERF     0 /* Always 274 MHz + WFI */
+#define PWR_MODE_BALANCED 1 /* 274/137 MHz + WFI + peripheral sleep (default) */
+#define PWR_MODE_MAXSAVE  2 /* 137/68 MHz + 1050 mV sleep + aggressive gating */
+
+#define PWR_CPU_LOW       0 /* 68.67 MHz (+ 1050 mV in deep sleep) */
+#define PWR_CPU_MED       1 /* 137.33 MHz */
+#define PWR_CPU_HIGH      2 /* 274.67 MHz @ 1200 mV */
+
+/* ---- Persistent Settings (stored in /.rockbox/dark_classic.cfg + PMU scratch) ---- */
 typedef struct {
     uint8_t wallpaper_idx; /* 0..N (Theme mode in dark_classic) */
     uint8_t accent_idx;    /* 0..4 (Highlight color) */
@@ -63,6 +72,8 @@ typedef struct {
     uint8_t font_size;     /* 0=Small, 1=Normal, 2=Large */
     uint8_t font_bold;     /* 0=Thin/Regular, 1=Bold */
     uint8_t rotate_mode;   /* 0=Auto (Accel), 1=Portrait, 2=Landscape */
+    uint8_t verbose_boot;  /* 0=Apple Glass Orb splash, 1=Live Verbose Boot console */
+    uint8_t power_mode;    /* 0=Perf, 1=Balanced, 2=Max Battery Save */
 } UserSettings;
 
 /* ---- Music Library Entry ---- */
@@ -101,7 +112,21 @@ typedef struct {
 #define AUDIO_OUT_BOTH    2
 #define AUDIO_OUT_AUTO    3
 
-/* ---- System & Timing ---- */
+/* ---- Original Apple iPod (.ipg / Games_RO) Game Entry ---- */
+#define MAX_IPOD_IPG 24
+typedef struct {
+    char     path[160];    /* Path to .ipg file or Games_RO/<id> folder */
+    char     name[40];     /* Parsed manifest.plist Name or filename */
+    char     game_id[24];  /* Parsed BundleID / GUID */
+    char     exec_name[40];/* Parsed Executable filename */
+    uint32_t size;         /* File/bundle size in bytes */
+    uint8_t  is_dir;       /* 1 if extracted Games_RO folder, 0 if .ipg ZIP */
+    uint8_t  has_eapp;     /* 1 if decrypted EAPP magic found */
+    uint8_t  has_drm;      /* 1 if FairPlay .sinf / encrypted binary detected */
+    uint8_t  native_match; /* 0=none, 1=Vortex, 2=Klondike, 3=Maze, 4=MusicQuiz, 5=Brickout, 6=Tetrix */
+} IpodGameEntry;
+
+/* ---- System, Timing & Hardware Power Management ---- */
 void     hal_init(void);
 uint32_t hal_usec(void);
 uint32_t hal_msec(void);
@@ -110,6 +135,11 @@ void     hal_reboot(void);
 void     hal_power_off(void);
 void     hal_irq_enable(void);
 void     hal_irq_disable(void);
+int      hal_power_init(void);          /* Arms Timer5 IRQ7 + tests ARM1176 WFI; returns 1 if WFI active */
+void     hal_cpu_idle(int deep_sleep);  /* True ARM1176 WFI sleep until IRQ (instant <1us wakeup!) */
+void     hal_power_set_cpu_level(int level, int allow_undervolt);
+void     hal_power_get_info(uint16_t *out_mhz, uint8_t *out_wfi_ok, uint16_t *out_vcore_mv);
+int      hal_boot_verbose_enabled(void);/* Early pre-NAND check from PMU scratch reg 0x5B */
 
 /* ---- LCD ---- */
 extern uint16_t g_fb[LCD_H][LCD_W];
@@ -129,6 +159,7 @@ void hal_rtc_write(const RtcTime *t);
 void hal_battery_read(BatteryInfo *b);
 int  hal_hold_is_locked(void);
 int  hal_accel_read(int *ax, int *ay, int *az); /* Signed 8-bit g-force (~64 = 1g) */
+void hal_accel_set_power(int on);               /* LIS331DLM active (50Hz) vs <1uA power-down */
 void hal_settings_load(UserSettings *s);
 void hal_settings_save(const UserSettings *s);
 
@@ -146,6 +177,7 @@ int  hal_load_bmp_wallpaper(const char *path, uint16_t *dst_rgb565_240x376);
 int  hal_list_dir(const char *path, FsEntry *entries, int max_entries);
 int  hal_scan_gb_roms(DiskWallpaper *roms, int max_roms);
 int  hal_scan_gba_roms(DiskWallpaper *roms, int max_roms);
+int  hal_scan_ipod_games(IpodGameEntry *games, int max_games);
 int  hal_load_file_buf(const char *path, uint8_t *dst, int max_bytes);
 int  hal_save_file_buf(const char *path, const uint8_t *src, int len);
 int  hal_settings_load_disk(UserSettings *s);
@@ -164,6 +196,7 @@ int  hal_audio_is_playing(void);
 int  hal_audio_is_paused(void);
 int  hal_audio_track_ended(void);
 void hal_audio_service(void);           /* Refills circular DMA ring with decoded MP3 frames */
+void hal_audio_set_idle_power(int idle);/* Power down CS42L58/LM48557 output amps when idle */
 void hal_audio_set_eq(int preset);      /* 0=Normal, 1=Bass, 2=Vocal, 3=Bright */
 void hal_audio_seek_delta(int sec);     /* Relative seek +/- seconds */
 void hal_audio_get_progress(uint32_t *elapsed_sec, uint32_t *total_sec, int *permille);

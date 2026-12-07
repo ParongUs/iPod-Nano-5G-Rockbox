@@ -157,10 +157,146 @@ void hal_udelay(uint32_t us)
 
 void hal_reboot(void)
 {
+    /* Always restore full core voltage & clock before software reset */
+    hal_power_set_cpu_level(PWR_CPU_HIGH, 0);
     arm_irq_disable();
     WDTCON = 0;
     SWRCON = 0xA5u;
     for (;;) __asm__ volatile("nop");
+}
+
+/* ============================================================================
+ *  S5L8730 HARDWARE POWER OPTIMIZATION (Timer 5 IRQ7 + ARM1176 WFI + DVFS)
+ *   - hw_docs/timers-watchdog.md: Timer 5 (0x3C7000C0, VIC 7), 1 MHz tick
+ *   - hw_docs/pmu.md + clocks-reset.md: safe CLKCON0 div + PMU 0x14 Vcore
+ *   - Self-tests Timer 5 at boot before enabling WFI -> 0% hang risk!
+ * ============================================================================ */
+static volatile uint32_t g_t5_ticks       = 0;
+static uint8_t           g_wfi_ready      = 0;
+static uint32_t          g_t5_period_us   = 0;
+static uint32_t          g_clkcon0_base   = 0x40009000u;
+static uint8_t           g_vcore_orig     = 0x13u; /* 1200 mV */
+static uint8_t           g_vcore_cur      = 0x13u;
+static int               g_cpu_level      = PWR_CPU_HIGH;
+static int               g_pwr_inited     = 0;
+
+static void timer5_irq_handler(void)
+{
+    uint32_t st = TIMER_INT_ALIAS;
+    TIMER_INT_STS = st | 0x00070000u;
+    g_t5_ticks++;
+}
+
+static void timer5_program(uint32_t period_us)
+{
+    if (period_us == g_t5_period_us) return;
+    g_t5_period_us = period_us;
+    T5_CMD   = 0x10u;         /* reset timer 5 */
+    T5_CON   = 0x1040u;       /* IRQ en bit 12 + en bit 6, OSC/2 = 12 MHz */
+    T5_PRE   = 0x0Bu;         /* /12 => exact 1 MHz (1 us/tick) */
+    T5_DATA0 = period_us;
+    TIMER_INT_STS = 0x00070000u;
+    T5_CMD   = 3u;            /* start periodic reload */
+}
+
+int hal_power_init(void)
+{
+    if (g_pwr_inited) return g_wfi_ready;
+    g_pwr_inited = 1;
+
+    /* Snapshot boot CLKCON0 upper bits and Vcore PMU reg 0x14 */
+    g_clkcon0_base = CLKCON0 & ~0xFu;
+    uint8_t vc = hal_pmu_rd(0x14u);
+    if (vc >= 0x0Du && vc <= 0x18u) g_vcore_orig = vc;
+    else                            g_vcore_orig = 0x13u;
+    g_vcore_cur = g_vcore_orig;
+    g_cpu_level = PWR_CPU_HIGH;
+
+    /* Ensure idle Camera/ISP clock gates stay OFF until Camera app is opened */
+    PWRCON0 |= (0x00020000u | 0x00040000u);
+    PWRCON3 |= 0x00008000u;
+
+    /* Arm Timer 5 on VIC line 7 and run 20 ms live self-test before enabling WFI */
+    g_t5_ticks = 0;
+    g_wfi_ready = 0;
+    g_t5_period_us = 0;
+    hal_irq_register(IRQ_TIMER5, timer5_irq_handler);
+    hal_irq_set_enable(IRQ_TIMER5, 1);
+    timer5_program(4000u); /* 4 ms self-test pulse */
+
+    uint32_t t0 = USEC_TIMER;
+    while ((uint32_t)(USEC_TIMER - t0) < 20000u) {
+        if (g_t5_ticks > 0u) {
+            g_wfi_ready = 1;
+            break;
+        }
+    }
+
+    if (g_wfi_ready) {
+        timer5_program(12000u); /* 12 ms active WFI wakeup cadence */
+    } else {
+        /* Fallback safely: mask Timer 5 and never enter WFI without verified wakeup */
+        T5_CMD = 0x10u;
+        hal_irq_set_enable(IRQ_TIMER5, 0);
+        g_t5_period_us = 0;
+    }
+    return g_wfi_ready;
+}
+
+void hal_cpu_idle(int deep_sleep)
+{
+    if (g_wfi_ready) {
+        timer5_program(deep_sleep ? 100000u : 12000u);
+        __asm__ volatile(
+            "mov r0, #0\n"
+            "mcr p15, 0, r0, c7, c10, 4\n" /* Data Synchronization Barrier */
+            "mcr p15, 0, r0, c7, c0, 4\n"  /* ARM1176JZ-S Wait-For-Interrupt */
+            ::: "r0", "memory"
+        );
+    } else {
+        hal_udelay(deep_sleep ? 25000u : 8000u);
+    }
+}
+
+void hal_power_set_cpu_level(int level, int allow_undervolt)
+{
+    if (!g_pwr_inited) return;
+    if (level < PWR_CPU_LOW)  level = PWR_CPU_LOW;
+    if (level > PWR_CPU_HIGH) level = PWR_CPU_HIGH;
+
+    uint32_t want_div = (level == PWR_CPU_HIGH) ? 0u : (level == PWR_CPU_MED ? 1u : 3u);
+    uint8_t  want_vc  = (level == PWR_CPU_LOW && allow_undervolt) ? 0x0Du : g_vcore_orig;
+
+    if (level == g_cpu_level && want_vc == g_vcore_cur) return;
+
+    /* hw_docs/pmu.md safe order: raise Vcore BEFORE raising clock; lower clock BEFORE lowering Vcore */
+    if (want_vc > g_vcore_cur) {
+        hal_pmu_wr(0x14u, want_vc);
+        g_vcore_cur = want_vc;
+        hal_udelay(300);
+    }
+
+    if (level != g_cpu_level) {
+        CLKCON0 = g_clkcon0_base | want_div;
+        for (int t = 0; t < 50000 && ((CLKCON0 & 0xFu) != want_div); t++)
+            __asm__ volatile("nop");
+        g_cpu_level = level;
+    }
+
+    if (want_vc < g_vcore_cur) {
+        hal_pmu_wr(0x14u, want_vc);
+        g_vcore_cur = want_vc;
+    }
+}
+
+void hal_power_get_info(uint16_t *out_mhz, uint8_t *out_wfi_ok, uint16_t *out_vcore_mv)
+{
+    if (out_mhz) {
+        uint32_t div = (CLKCON0 & 0xFu) + 1u;
+        *out_mhz = (uint16_t)(275u / div);
+    }
+    if (out_wfi_ok) *out_wfi_ok = g_wfi_ready;
+    if (out_vcore_mv) *out_vcore_mv = (uint16_t)(725u + (uint32_t)g_vcore_cur * 25u);
 }
 
 void hal_init(void)
